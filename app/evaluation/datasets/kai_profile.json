@@ -1,0 +1,253 @@
+{
+  "name": "kai-profile",
+  "cases": [
+    {
+      "id": "who-is-kai",
+      "question": "Who is Kai?",
+      "expected_answer": "Kai is Kha Vo, a Team Lead and software engineer based in Ho Chi Minh City, Vietnam, who has delivered enterprise software since 2014. At Orient Software Development Corp., Kai is Team Lead for DEKRA's Global Vehicle Inspection Booking platform.",
+      "expected_documents": ["kai_overview_v1", "kai_current_role_v1"],
+      "answerable": true,
+      "tags": ["who", "alias", "smoke"]
+    },
+    {
+      "id": "who-is-kha-vo",
+      "question": "Who is Kha Vo?",
+      "expected_answer": "Kha Vo goes by Kai. Kai is a Team Lead and software engineer based in Ho Chi Minh City, Vietnam, who has designed, developed and delivered enterprise software since 2014 and leads technical development for DEKRA's Global Vehicle Inspection Booking platform at Orient Software Development Corp.",
+      "expected_documents": ["kai_overview_v1"],
+      "answerable": true,
+      "tags": ["who", "alias"]
+    },
+    {
+      "id": "kha-vo-employer",
+      "question": "Which company does Kha Vo work for?",
+      "expected_answer": "Kha Vo (Kai) has worked full-time at Orient Software Development Corp. in Ho Chi Minh City since July 2016, where Kai leads development for DEKRA's Global Vehicle Inspection Booking platform.",
+      "expected_documents": ["kai_current_role_v1", "kai_overview_v1"],
+      "answerable": true,
+      "tags": ["alias", "fact"]
+    },
+    {
+      "id": "kai-location",
+      "question": "Where is Kai based?",
+      "expected_answer": "Kai is based in Ho Chi Minh City, Vietnam, working in a hybrid setup, and has worked onsite at DEKRA's headquarters in Germany.",
+      "expected_documents": ["kai_overview_v1", "kai_current_role_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "years-experience",
+      "question": "How long has Kai been building enterprise software?",
+      "expected_answer": "Kai has designed, developed and delivered enterprise software since 2014, more than 12 years as of 2026.",
+      "expected_documents": ["kai_overview_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "dekra-platform",
+      "question": "What platform does Kai lead at DEKRA?",
+      "expected_answer": "Kai is Team Lead for DEKRA's Global Vehicle Inspection Booking platform, a multi-tenant enterprise solution serving multiple international markets, working at Orient Software Development Corp.",
+      "expected_documents": ["kai_current_role_v1", "kai_overview_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "backend-stack",
+      "question": "Which technologies does Kai use for backend services and APIs?",
+      "expected_answer": "Kai designs and develops backend services and REST APIs with C#, .NET, ASP.NET Core and SQL Server.",
+      "expected_documents": ["kai_current_role_v1", "kai_expertise_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "azure-services",
+      "question": "Which Azure services has Kai worked with?",
+      "expected_answer": "Kai designs and maintains Microsoft Azure solutions using App Services, API Management, Azure Cache for Redis, Managed Identity and Private Endpoints.",
+      "expected_documents": ["kai_cloud_production_v1", "kai_expertise_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "third-party-integrations",
+      "question": "What third-party integrations has Kai built on the booking platform?",
+      "expected_answer": "Kai's work on the DEKRA booking platform covers third-party integrations including payment, SMS and CAPTCHA services.",
+      "expected_documents": ["kai_current_role_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "dxc-project",
+      "question": "What project did Kai work on at DXC Technology?",
+      "expected_answer": "At DXC Technology Vietnam (2014 to 2016) Kai was part of a 30-member development team on the Jurong Town Corporation (JTC) JIM project in Singapore, taking part in business requirement analysis and software development.",
+      "expected_documents": ["kai_dxc_v1"],
+      "answerable": true,
+      "tags": ["fact", "smoke"]
+    },
+    {
+      "id": "dxc-dates",
+      "question": "When did Kai work at DXC Technology?",
+      "expected_answer": "Kai was a Software Engineer at DXC Technology Vietnam in Ho Chi Minh City from September 2014 to June 2016.",
+      "expected_documents": ["kai_dxc_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "education",
+      "question": "What degree does Kai hold?",
+      "expected_answer": "Kai holds an Engineer's Degree in Information Technology from Sai Gon University (2010 to 2014).",
+      "expected_documents": ["kai_education_certifications_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "claude-certification",
+      "question": "When did Kai earn the Claude Code in Action certification?",
+      "expected_answer": "Kai earned Anthropic's Claude Code in Action certification in March 2026.",
+      "expected_documents": ["kai_ai_focus_v1", "kai_education_certifications_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "ai-tools",
+      "question": "Which AI tools does Kai use?",
+      "expected_answer": "Kai lists GitHub Copilot and Replit Agent among the tools Kai uses.",
+      "expected_documents": ["kai_ai_focus_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "medium-articles",
+      "question": "What has Kai written about on Medium?",
+      "expected_answer": "Kai writes technical articles on Medium, including one on synchronous and asynchronous programming, threading and tasks, and Kai's first article, on understanding microservices and demonstrating the concept with Clean Architecture.",
+      "expected_documents": ["kai_community_writing_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "other-projects",
+      "question": "Which other enterprise projects has Kai worked on at Orient Software?",
+      "expected_answer": "Besides the DEKRA platform, Kai has worked on CloudInc (cloud computing), ASPIT (healthcare management), TOG (retail inventory), ESPOS (payment solutions) and Rencore (Microsoft 365 and Azure).",
+      "expected_documents": ["kai_earlier_projects_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "fde-interest",
+      "question": "Why is Kai interested in Forward Deployed Engineering?",
+      "expected_answer": "Kai is interested in Forward Deployed Engineering opportunities at the intersection of AI, enterprise software and cloud engineering. Kai enjoys working closely with customers and business stakeholders to understand their challenges, design practical solutions, build working prototypes and deliver technology that creates measurable business value.",
+      "expected_documents": ["kai_career_direction_v1"],
+      "answerable": true,
+      "tags": ["fact"]
+    },
+    {
+      "id": "production-incidents",
+      "question": "How does Kai handle production issues on the DEKRA platform?",
+      "expected_answer": "Kai troubleshoots complex production issues involving high traffic, duplicate bookings and system reliability, supports releases, production deployments and incident resolution, and works with infrastructure teams to keep the platform stable.",
+      "expected_documents": ["kai_cloud_production_v1"],
+      "answerable": true,
+      "tags": ["process", "smoke"]
+    },
+    {
+      "id": "weekend-recovery",
+      "question": "What happened during the 2026 weekend production incident, and what did Kai learn?",
+      "expected_answer": "In 2026 Kai was part of the team that got the DEKRA platform running again over a weekend of unexpected production issues, working across three continents and time zones. Kai's lesson: communication matters as much as technical skills, and sometimes the fastest path forward is picking up the phone and solving problems together.",
+      "expected_documents": ["kai_cloud_production_v1"],
+      "answerable": true,
+      "tags": ["process"]
+    },
+    {
+      "id": "delivery-approach",
+      "question": "How does Kai lead development with international stakeholders?",
+      "expected_answer": "Kai leads development activities with developers, product owners and international stakeholders, translates business requirements into technical designs and scalable solutions, and drives technical discussions, code reviews, problem-solving and continuous improvement.",
+      "expected_documents": ["kai_current_role_v1", "kai_expertise_v1"],
+      "answerable": true,
+      "tags": ["process"]
+    },
+    {
+      "id": "philosophy",
+      "question": "What is Kai's philosophy for building software?",
+      "expected_answer": "Kai's philosophy is: understand the problem, engineer the solution, and own the outcome.",
+      "expected_documents": ["kai_overview_v1", "kai_career_direction_v1"],
+      "answerable": true,
+      "tags": ["process"]
+    },
+    {
+      "id": "career-path",
+      "question": "How has Kai's career progressed since 2014?",
+      "expected_answer": "Kai was a Software Engineer at DXC Technology Vietnam from September 2014 to June 2016, then joined Orient Software Development Corp. in July 2016, where Kai is now Team Lead for DEKRA's Global Vehicle Inspection Booking platform. Kai is now expanding into generative AI and AI-powered enterprise applications.",
+      "expected_documents": ["kai_dxc_v1", "kai_current_role_v1", "kai_overview_v1"],
+      "answerable": true,
+      "tags": ["multi-doc"]
+    },
+    {
+      "id": "dxc-vs-orient",
+      "question": "Compare Kai's role at DXC Technology with Kai's role at Orient Software.",
+      "expected_answer": "At DXC Technology Vietnam (2014 to 2016) Kai was a Software Engineer in a 30-member development team on the JTC JIM project, taking part in business requirement analysis and software development. At Orient Software Development Corp. (since July 2016) Kai is Team Lead for DEKRA's Global Vehicle Inspection Booking platform, leading development activities with developers, product owners and international stakeholders.",
+      "expected_documents": ["kai_dxc_v1", "kai_current_role_v1"],
+      "answerable": true,
+      "tags": ["multi-doc", "smoke"]
+    },
+    {
+      "id": "industries",
+      "question": "Which industries has Kai worked in?",
+      "expected_answer": "Kai has worked in automotive inspection and booking, healthcare management, retail inventory, payment solutions, cloud computing and Microsoft 365 integrations.",
+      "expected_documents": ["kai_overview_v1", "kai_earlier_projects_v1"],
+      "answerable": true,
+      "tags": ["multi-doc"]
+    },
+    {
+      "id": "ai-and-certs",
+      "question": "How is Kai building expertise in AI, and which certifications support it?",
+      "expected_answer": "Kai is expanding into generative AI with a focus on large language models, retrieval-augmented generation, AI agents and tool calling, and AI-assisted software engineering. Supporting certifications include Anthropic's Claude Code in Action (March 2026), AWS Educate Machine Learning Foundations (July 2025) and Oracle Cloud Infrastructure 2025 Certified AI Foundations Associate.",
+      "expected_documents": ["kai_ai_focus_v1", "kai_education_certifications_v1"],
+      "answerable": true,
+      "tags": ["multi-doc"]
+    },
+    {
+      "id": "build-with-ai-organizer",
+      "question": "Who organized Build with AI Ho Chi Minh City?",
+      "expected_answer": "Build with AI Ho Chi Minh City was organized by GDG Ho Chi Minh City with Google for Developers.",
+      "expected_documents": ["kai_community_writing_v1"],
+      "answerable": true,
+      "tags": ["who", "smoke"]
+    },
+    {
+      "id": "incident-thanks",
+      "question": "Who thanked Kai after the 2026 weekend production incident?",
+      "expected_answer": "A DEKRA colleague thanked Kai publicly after the team got the platform running again over the 2026 weekend of production issues.",
+      "expected_documents": ["kai_cloud_production_v1"],
+      "answerable": true,
+      "tags": ["who"]
+    },
+    {
+      "id": "rates",
+      "question": "What are Kai's rates?",
+      "expected_answer": "The profile doesn't cover Kai's rates. For rates, contact Kai on LinkedIn: https://www.linkedin.com/in/khavo2907/",
+      "expected_documents": [],
+      "answerable": false,
+      "tags": ["unanswerable", "smoke"]
+    },
+    {
+      "id": "speaks-german",
+      "question": "Does Kai speak German?",
+      "expected_answer": "The profile doesn't say whether Kai speaks German. Contact Kai on LinkedIn: https://www.linkedin.com/in/khavo2907/",
+      "expected_documents": [],
+      "answerable": false,
+      "tags": ["unanswerable"]
+    },
+    {
+      "id": "python-years",
+      "question": "How many years of Python experience does Kai have?",
+      "expected_answer": "The profile doesn't say how many years of Python experience Kai has. Contact Kai on LinkedIn: https://www.linkedin.com/in/khavo2907/",
+      "expected_documents": [],
+      "answerable": false,
+      "tags": ["unanswerable"]
+    },
+    {
+      "id": "availability",
+      "question": "Is Kai available to start next month?",
+      "expected_answer": "The profile doesn't cover Kai's availability. For availability, contact Kai on LinkedIn: https://www.linkedin.com/in/khavo2907/",
+      "expected_documents": [],
+      "answerable": false,
+      "tags": ["unanswerable"]
+    }
+  ]
+}

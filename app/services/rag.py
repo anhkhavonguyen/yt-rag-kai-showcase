@@ -36,6 +36,20 @@ class SeedResult:
     removed: int
 
 
+@dataclass(frozen=True)
+class AnswerOutcome:
+    """An answer, plus the passages the chat model was given.
+
+    `response` is exactly what `answer_query` returns. `passages` lists the
+    context blocks given to the model, in rank order, as
+    `{chunk_id, text, similarity}`; it is empty for "no_results" and "error".
+    Evaluation needs every passage the model saw, while the response carries
+    only the cited ones.
+    """
+    response: Dict[str, Any]
+    passages: List[Dict[str, Any]]
+
+
 class RAGService:
     """Main RAG service orchestrating the complete pipeline."""
     
@@ -136,9 +150,22 @@ class RAGService:
         spans under it (see app/core/observability.py). When tracing is on, the
         workflow span also carries live answer checks (`_check_answer`).
         """
+        outcome = await self._answer_traced(query, top_k)
+        return outcome.response
+
+    async def answer_with_passages(self, query: str, top_k: int = 6) -> AnswerOutcome:
+        """`answer_query`, plus the passages given to the chat model.
+
+        The same pipeline, tracing and live checks as `answer_query`; used by
+        evaluation runs (app/evaluation/), never by `/answer`.
+        """
+        return await self._answer_traced(query, top_k)
+
+    async def _answer_traced(self, query: str, top_k: int) -> AnswerOutcome:
+        """The traced pipeline shared by `answer_query` and `answer_with_passages`."""
         with observability.workflow("answer_question") as span:
             span.record(input=query, metadata={"top_k": top_k})
-            response, top_score = await self._answer(query, top_k)
+            response, top_score, context_blocks = await self._answer(query, top_k)
             if span.recording:
                 self._check_answer(span, response, top_score)
 
@@ -160,7 +187,19 @@ class RAGService:
                 len(response['citations']),
                 f" trace_id={trace_id}" if trace_id else "",
             )
-            return response
+            return AnswerOutcome(response=response, passages=self._passages(context_blocks))
+
+    @staticmethod
+    def _passages(context_blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Context blocks as `{chunk_id, text, similarity}`, in rank order."""
+        return [
+            {
+                'chunk_id': block.get('chunk_id', ''),
+                'text': block.get('text', ''),
+                'similarity': block['similarity'] if isinstance(block.get('similarity'), (int, float)) else None,
+            }
+            for block in context_blocks
+        ]
 
     @staticmethod
     def _check_answer(span, response: Dict[str, Any], top_score: Optional[float]) -> None:
@@ -188,11 +227,15 @@ class RAGService:
         except Exception as e:
             logger.warning("Answer checks failed (%s); the answer is unaffected", type(e).__name__)
 
-    async def _answer(self, query: str, top_k: int) -> Tuple[Dict[str, Any], Optional[float]]:
+    async def _answer(
+        self, query: str, top_k: int
+    ) -> Tuple[Dict[str, Any], Optional[float], List[Dict[str, Any]]]:
         """The pipeline behind `answer_query`, without its tracing and summary log line.
 
-        Returns the response and the highest similarity score retrieved (None
-        when nothing was retrieved or no score was reported), for answer checks.
+        Returns the response; the highest similarity score retrieved (None when
+        nothing was retrieved or no score was reported), for answer checks; and
+        the context blocks given to the chat model (empty for "no_results" and
+        "error"), for evaluation.
         """
         start_time = time.time()
         top_score: Optional[float] = None
@@ -227,7 +270,7 @@ class RAGService:
             top_score = self._top_score(search_results)
 
             if not search_results:
-                return result(NO_RESULTS_TEXT, [], [], 'no_results'), top_score
+                return result(NO_RESULTS_TEXT, [], [], 'no_results'), top_score, []
 
             # Step 3: Deduplicate and prepare context
             context_blocks = self._prepare_context(search_results)
@@ -236,7 +279,7 @@ class RAGService:
         except Exception as e:
             # No provider text in the response; the type goes to the server log.
             logger.error(f"Query processing failed before answering: {type(e).__name__}")
-            return result(RETRIEVAL_ERROR_TEXT, [], [], 'error'), top_score
+            return result(RETRIEVAL_ERROR_TEXT, [], [], 'error'), top_score, []
 
         # Step 4: Generate answer, or fall back to the retrieved passages
         try:
@@ -246,11 +289,12 @@ class RAGService:
             response = result(
                 self._extractive_answer(context_blocks), context_ids, context_ids, 'extractive', context_blocks
             )
-            return response, top_score
+            return response, top_score, context_blocks
 
         # Step 5: Extract citations from answer
         citations = self._extract_citations(answer_text, context_blocks)
-        return result(answer_text, citations, context_ids, 'generated', context_blocks), top_score
+        response = result(answer_text, citations, context_ids, 'generated', context_blocks)
+        return response, top_score, context_blocks
 
     @staticmethod
     def _top_score(rows: List[Dict[str, Any]]) -> Optional[float]:

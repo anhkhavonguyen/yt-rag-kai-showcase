@@ -9,4 +9,12 @@ anthropic>=0.18.0
 rich>=13.0.0
 # Datadog Agent Observability SDK. Imported only when DD_API_KEY is set
 # (app/core/observability.py); the upper bound guards against SDK API changes.
-ddtrace>=4.17.2,<5 
+ddtrace>=4.17.2,<5
+# LLM-judged answer evaluation (app/evaluation/). Imported only when a run
+# starts, never by /answer. Pinned exactly: metric prompts change between
+# releases, so an upgrade would shift scores and look like a regression.
+# Upgrade deliberately, then make a new baseline run.
+deepeval==4.3.7
+# Time zone data for zoneinfo, so the evaluation quota day can follow Pacific
+# time on Windows and on slim images. Pure Python.
+tzdata>=2024.1

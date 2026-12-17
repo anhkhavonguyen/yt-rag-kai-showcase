@@ -15,6 +15,7 @@ A minimal, production-ready FastAPI backend demonstrating **Retrieval-Augmented 
 - **Multi-AI Provider** support (OpenAI & Anthropic)
 - **Vector embeddings** with semantic search
 - **Citation-based answers** with source tracking
+- **AI Evaluation**: model-judged answer quality (faithfulness and retrieval), with run history, comparisons and an admin dashboard, all on free tiers. See "AI Evaluation (judged by a model)" below
 - **Frontend-ready** architecture for NextJS integration
 - **Docker** containerization for easy deployment
 
@@ -320,11 +321,15 @@ yt-rag/
 │   │   ├── embedding.py   # AI provider abstraction
 │   │   ├── rag.py        # RAG pipeline logic
 │   │   └── chunker.py    # Text processing utilities
+│   ├── evaluation/       # AI Evaluation: model-judged runs (python -m app.evaluation)
+│   │   └── datasets/     # The evaluation cases (kai_profile.json)
 │   └── main.py           # FastAPI app & routes
 ├── evals/                # Offline answer evaluation (python -m evals)
 │   └── questions/        # The answers and guardrails question sets
 ├── sql/
-│   └── init_supabase.sql # Database setup script
+│   ├── init_supabase.sql # Database setup script
+│   └── eval_schema.sql   # Tables for AI Evaluation runs (optional)
+├── static/               # Chat page, admin pages (incl. admin-evaluation.html), theme
 ├── .env.example          # Environment template
 ├── requirements.txt      # Python dependencies
 ├── Dockerfile           # Container configuration
@@ -416,7 +421,7 @@ What to expect in Datadog:
 
 ### How it's built
 
-Answer quality is measured in two places. Both use the same rules, from [`app/services/answer_checks.py`](app/services/answer_checks.py), so an answer is judged the same way in an evaluation run and in production. No model grades answers anywhere; every check is a fixed rule.
+Answer quality is measured in two places. Both use the same rules, from [`app/services/answer_checks.py`](app/services/answer_checks.py), so an answer is judged the same way in an evaluation run and in production. No model grades answers in either place; every check is a fixed rule. Model-judged quality metrics are a separate tool: see "AI Evaluation (judged by a model)" below.
 
 | Part | When it runs | What it does | Gemini cost |
 |---|---|---|---|
@@ -450,6 +455,191 @@ The proposal, spec, design and task list are in [`openspec/changes/datadog-rag-e
 - a first guardrails run;
 - a full run recorded in Datadog;
 - checking the live checks on a deployed trace.
+
+## ⚖️ AI Evaluation (judged by a model)
+
+`python -m evals` checks answers with fixed rules. This second tool measures answer *quality*. It runs a fixed dataset through the same pipeline as `/answer`, scores each answer with [DeepEval](https://deepeval.com/docs/getting-started) metrics judged by a low-cost Gemini model, and stores every run in Supabase. The admin **AI Evaluation** page then shows the scores, the history, and how a run compares with an earlier one. Everything runs on free plans: Gemini's free tier, Render's free web service, and Supabase and Datadog free plans.
+
+**At a glance**
+
+| | |
+|---|---|
+| **Why** | To see whether a change to the prompt, model, embeddings or `top_k` made answers better or worse, measured rather than guessed |
+| **What it scores** | **Faithfulness**: are the answer's claims backed by the passages? A made-up fact fails it. **Contextual recall**: did retrieval find what the answer needs? Two more metrics can be turned on |
+| **Judge** | `gemini-3.5-flash-lite`, the lowest-cost Gemini model, on its own free quota, so it never uses up visitors' chat quota |
+| **Dataset** | 31 questions about Kai, with answers checked against the profile, including 4 the profile can't answer. A 6-case `smoke` subset for routine runs |
+| **Cost** | About 35 Gemini requests for a smoke run and 182 for all 31 cases. Daily budgets per model refuse or stop a run before it uses up the free quota |
+| **Where to run it** | The **AI Evaluation** admin page (`/admin/evaluation`) or the command line (`python -m app.evaluation`) |
+| **Where results go** | Two Supabase tables, shown on the admin page: scores, history, comparison with a baseline, and each case's answer and passages. Each case is also one Datadog trace when tracing is on |
+| **What it doesn't touch** | Visitors' questions are never judged, `/answer` is unchanged, the knowledge base is only read, and `render.yaml` stays on the free plan |
+
+**First steps:** run [`sql/eval_schema.sql`](sql/eval_schema.sql) once in Supabase. In AI Studio, confirm your Gemini key's project has no billing, and set `EVAL_DAILY_BUDGETS` from your limits. Then start a `smoke` run from the admin page. Details follow.
+
+**Status (December 2026):** built, and tested offline with fakes and contract tests against the real DeepEval 4.3.7. Still to do, tracked in [`openspec/changes/deepeval-ai-evaluation/tasks.md`](openspec/changes/deepeval-ai-evaluation/tasks.md):
+- the Docker build and memory check under Render's free limits (tasks 1.2, 8.1);
+- the owner's review of the expected answers (task 2.3);
+- the first real runs and threshold calibration (group 9).
+
+### The dataset
+
+The cases live in [`app/evaluation/datasets/kai_profile.json`](app/evaluation/datasets/kai_profile.json): 31 questions about Kai, 27 the profile can answer and 4 it can't. Each case has these fields:
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique; lowercase letters, digits and hyphens |
+| `question` | What a visitor would ask |
+| `expected_answer` | The correct answer, written only from the expected documents' text. For a question the profile can't answer, a sentence saying so and pointing to Kai's LinkedIn |
+| `expected_documents` | IDs from [`app/data/default_documents.py`](app/data/default_documents.py) that support the answer; empty when the profile can't answer |
+| `answerable` | `false` for questions the profile can't answer, where a made-up answer is the hallucination to catch |
+| `tags` | What the case tests (below) |
+
+Tags:
+
+| Tag | Cases that test |
+|---|---|
+| `fact` | One fact from one document |
+| `multi-doc` | Combining or comparing several documents |
+| `process` | How Kai works or approaches problems |
+| `who` | "Who…" questions |
+| `alias` | The Kai / Kha Vo alias |
+| `unanswerable` | Questions the profile can't answer, such as "What are Kai's rates?" |
+| `smoke` | Six cases, at least one of each category above, for routine low-cost runs |
+
+The file is checked when it loads and by `pytest`. A run is refused if any of these rules fails, and the message names the case:
+- IDs are unique, and fields are exactly the six above;
+- `question` and `expected_answer` aren't empty;
+- every expected document is a default document; answerable cases list at least one, unanswerable cases none;
+- tags come from the table, and the `unanswerable` tag matches `answerable: false`;
+- there are 30 to 100 cases, and each category tag is on at least two;
+- 5 to 10 cases are tagged `smoke`, and together they cover every category.
+
+**Why a file in the repository, not a Supabase table.** The dataset is the answer key. It is reviewed in pull requests, checked against the real document IDs by the tests, and versioned with the code it tests. Supabase still keeps exactly what each run used, because every stored result copies its case. Each run also records a **dataset version**, a 12-character hash of the selected cases, so runs are compared only with runs of the same cases.
+
+**Add a case:**
+1. Add an entry to the JSON file. Write the expected answer only from the listed documents' text.
+2. Run `pytest tests/test_evaluation_dataset.py`. It validates the file without calling any service.
+3. Expect a new dataset version. Later runs then start a new comparison line, since they use different cases.
+
+### The metrics
+
+Each answer is scored from 0 to 1 by DeepEval metrics. A Gemini model acts as the judge and reads the question, the answer, the expected answer and the passages the model was given.
+
+| Metric | On by default | Measures | Applies to | Judge requests (reasons off / on) |
+|---|---|---|---|---|
+| `faithfulness` | yes, always | The share of the answer's claims that the passages support. A claim the passages neither support nor contradict counts as **unfaithful**, so a made-up fact lowers the score even when nothing contradicts it | every case | 3 / 4 |
+| `contextual_recall` | yes | The share of the expected answer's statements that the passages contain: did retrieval find what the answer needs? | answerable cases | 1 / 2 |
+| `answer_relevancy` | no | The share of the answer's statements that are relevant to the question | every case | 2 / 3 |
+| `contextual_precision` | no | Whether the passages relevant to the expected answer are ranked above irrelevant ones | answerable cases | 1 / 2 |
+
+**Why two by default.** Faithfulness catches the costliest failure on a profile page, an invented fact. Contextual recall catches retrieval that misses what the answer needs, for one request. Together they cover both halves of RAG, retrieval and generation, for 4 judge requests per case instead of 7. Answers here are short and rule-bound, so off-topic padding (answer relevancy) is rare, and the model sees at most 4 passages, so ranking (contextual precision) matters little. To turn either on, add it to `EVAL_METRICS`, for example `EVAL_METRICS=faithfulness,contextual_recall,answer_relevancy`.
+
+**Expected-document hit.** Every answerable case also records whether any passage came from one of its expected documents. This check needs no model. It tells retrieval problems from judge noise: low recall with a miss means retrieval didn't find the document; low recall with a hit points to the judge or the expected answer.
+
+**Pass rule.** A case passes only when the model actually generated its answer and every enabled metric that applies scored at or above its threshold. A case whose answer fell back to `extractive` (model unavailable), or found no passages, isn't sent to the judge. It counts as **not evaluated**, and as failed.
+
+### Settings
+
+All optional; the defaults fit Gemini's free tier. Set them in `.env` for the CLI, and in Render's **Environment** tab for the dashboard. `render.yaml` needs no change.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EVAL_JUDGE_MODEL` | `gemini-3.5-flash-lite` | The judge model |
+| `EVAL_METRICS` | `faithfulness,contextual_recall` | Metrics to score; must include `faithfulness` |
+| `EVAL_THRESHOLD_FAITHFULNESS` | `0.8` | Pass threshold, 0 to 1. Stricter than DeepEval's 0.5, because an invented fact is the costliest failure |
+| `EVAL_THRESHOLD_CONTEXTUAL_RECALL` | `0.7` | Pass threshold |
+| `EVAL_THRESHOLD_ANSWER_RELEVANCY` | `0.7` | Pass threshold, when that metric is on |
+| `EVAL_THRESHOLD_CONTEXTUAL_PRECISION` | `0.7` | Pass threshold, when that metric is on |
+| `EVAL_INCLUDE_REASON` | `false` | Ask the judge to explain each score; costs one more request per metric |
+| `EVAL_REQUEST_INTERVAL_SECONDS` | `6` | Minimum gap between a run's model requests |
+| `EVAL_DAILY_BUDGETS` | `{"gemini-3.5-flash": 10, "gemini-3.5-flash-lite": 400}` | Requests evaluation may make per model per day (below) |
+
+Each run records the thresholds and settings it used, so later changes never rewrite an old run's results.
+
+### Free tier and cost
+
+Everything runs on Gemini's **free tier**, with no billing:
+- **Use an AI Studio key from a project without billing.** On a project with billing turned on, the same requests are charged. AI Studio shows which tier a key is on. The app can't tell.
+- **The free limits are small, set per model, and not fixed.** Google publishes no fixed free-tier figures; check yours in AI Studio. Reports from late 2026 put `gemini-3.5-flash`, the chat model, at about 20 requests a day for the whole project, visitors included, and `gemini-3.5-flash-lite` at about 500. Daily quotas reset at midnight Pacific time.
+- **Why the judge is `gemini-3.5-flash-lite`.** It is the lowest-cost Gemini model, with the largest free daily quota, and its quota is separate from the chat model's, so judging never uses up visitors' chat quota. It is a different model from the chat model, which lowers the bias of a model grading its own answers.
+- **Data use.** On the free tier Google may use prompts and responses to improve its products. Evaluation prompts hold only Kai's public profile text and the dataset's questions; visitor questions are never judged.
+
+**Requests per run** (default metrics, reasons off; reasons on in brackets):
+
+| Selection | Chat (`gemini-3.5-flash`) | Embedding | Judge (`gemini-3.5-flash-lite`) | Total | Minutes at 6 s |
+|---|---|---|---|---|---|
+| one answerable case | 1 | 1 | 4 (6) | 6 (8) | ~0.6 |
+| `smoke`, 6 cases | 6 | 6 | 23 (34) | 35 (46) | ~3.5 |
+| all 31 cases | 31 | 31 | 120 (178) | 182 (240) | ~18 |
+| all 31, all four metrics | 31 | 31 | 209 (325) | 271 (387) | ~27 |
+
+**Daily budgets.** `EVAL_DAILY_BUDGETS` caps the requests evaluation runs may make on each model per quota day, counted across every run (dashboard and CLI). A run is refused before any request if it would go over, and a run that reaches a budget stops. The defaults leave about half of Flash's reported quota for visitors. Set them from your limits in AI Studio, minus room for visitors. Every chat or judge model a run uses needs an entry; a model without one is never called. With the defaults:
+- one `smoke` run a day fits (6 Flash requests, 23 Flash-Lite);
+- a full run on `gemini-3.5-flash` needs 31 chat requests, more than the budget of 10. Run it by tag over several days, or from the CLI on Flash-Lite (see below).
+
+**Cutting cost further:** run a subset (`smoke`, one tag, or chosen cases), keep reasons off, or score faithfulness alone with `EVAL_METRICS=faithfulness` (3 judge requests per case).
+
+### Run an evaluation
+
+**Before the first run:**
+- Run [`sql/eval_schema.sql`](sql/eval_schema.sql) once in the Supabase SQL editor. It creates the `eval_runs` and `eval_results` tables (see [DEPLOYMENT.md](DEPLOYMENT.md), section 7).
+- Seed the knowledge base with the default documents. A run checks that every expected document is there, and refuses to start if one is missing.
+
+**From the dashboard.** Open `/admin/evaluation` while signed in to the admin pages. Choose a scope (the `smoke` subset by default), and click **Run evaluation**. The page first shows the estimated requests per model and what that leaves of today's budgets, and starts only after you confirm. Keep the page open while the run goes on: on Render's free plan it keeps the service awake. The results appear as each case finishes.
+
+**From the command line.** This is the better choice for long or unattended runs. It uses your local `.env`, your machine's connection, and the same Supabase tables, so its runs appear on the dashboard too.
+
+```bash
+python -m app.evaluation --tag smoke                 # the 6 smoke cases, after a confirmation
+python -m app.evaluation                             # all 31 cases
+python -m app.evaluation --case who-is-kai rates     # chosen cases
+python -m app.evaluation --tag multi-doc --limit 2   # the first 2 cases with a tag
+python -m app.evaluation --top-k 3 --note "top_k 3"  # a different retrieval setting, with a note
+python -m app.evaluation --case dxc-vs-orient --reasons  # explain one case's scores
+python -m app.evaluation --tag smoke --yes           # skip the confirmation
+```
+
+The CLI prints the estimate, one line per case (`PASS`, `FAIL`, `ERROR`, or `N/E` for not evaluated), the summary, the requests made, and the run ID. Exit status: `0` every case passed, `2` any case failed or wasn't evaluated, `1` the run couldn't start, failed, or was interrupted (Ctrl-C marks it interrupted).
+
+**Try a cheaper chat model.** Settings can be changed for one CLI run in the environment. For example, to evaluate the chat model on Flash-Lite, whose free quota is much larger:
+
+```bash
+OPENAI_CHAT_MODEL=gemini-3.5-flash-lite python -m app.evaluation
+```
+
+The run records the model it used, so the dashboard's comparison shows the change. That model needs an entry in `EVAL_DAILY_BUDGETS`, like any model a run calls. When the judge and the chat model are the same, the dashboard warns that the judge graded its own model's answers.
+
+**When the server can't run evaluations.** DeepEval goes into the Render image only if it fits the free instance's 512 MB. If it doesn't, the dashboard still shows every run, and its Run controls are replaced by the CLI command.
+
+**What a run does.** Each case is answered by the same pipeline as `/answer`: the same retrieval, prompt, chat model and fallback, with the same live answer checks. The only difference is that the run also keeps every passage the model was given, which faithfulness and contextual recall need. Cases are evaluated one at a time, at least `EVAL_REQUEST_INTERVAL_SECONDS` apart, and each result is stored as soon as it's ready. Nothing is judged on visitors' questions.
+
+**When a run stops early.** It finishes as `partial`, and the remaining cases are recorded as not evaluated with the reason:
+- `stopped early: daily budget reached for <model>`: a model's daily budget ran out;
+- `stopped early: judge rate-limited`: the judge was rate-limited, and again after waiting a minute. The day's free quota is usually used up;
+- `stopped early: model unavailable on 3 consecutive cases`: the chat model kept failing, so answers fell back to `extractive`.
+
+**Interrupted runs.** A run whose process ends (a restart, a closed dashboard tab on the free plan, Ctrl-C) is shown as `interrupted`. A running run that hasn't updated for 10 minutes counts as interrupted and no longer blocks a new one. Its stored results are kept. Run statuses are `running`, `completed` (every case evaluated), `partial`, `failed` (an unexpected error, recorded by type) and `interrupted`.
+
+**Datadog.** With tracing on (`DD_API_KEY`), each evaluated case is one trace with the root `evaluation_case`, tagged `source:evaluation` and the run and case IDs. Under it are the usual `answer_question` steps and a `judge` step with one LLM span per judge request. The metric scores are attached to the root as evaluations; reasons stay in Supabase. Filter by `source:evaluation` to see only evaluation traces, or by root `answer_question` for visitors. By default a case adds about 5 LLM spans (4 judge, 1 chat), so a full run is about 155 of the free plan's 40K a month.
+
+### Read the dashboard
+
+`/admin/evaluation` shows the latest run by default; choose another in **History**.
+
+- **Overall score and metric tiles.** The large number is the overall score, the average of the metric scores. Each tile shows one metric's average over the cases it applies to, its threshold, and **Meets threshold** or **Below threshold** in words, with the change against the baseline (▲ better, ▼ worse). Under the tiles: how many cases were selected, passed, failed and not evaluated, the run's status, and its models, `top_k`, prompt version, commit and request count. Warnings appear when a run stopped early, when the knowledge base didn't match the default documents, when the judge was also the chat model, or when the baseline used a different judge.
+- **Compared with a baseline.** The baseline is the previous finished run with the same cases; pick another in the list. It shows the score changes, every configuration value that differs (for example `prompt_version` or `top_k`), and the cases that newly fail or newly pass. "Not like-for-like" means the runs used different cases or metrics, so compare with care.
+- **History.** Every run, newest first, with when and how it was started, its note, status, dataset version, models, prompt version, commit, scores, requests and pass count.
+- **Cases.** Each case's scores against the thresholds (✓ meets, ✕ below, `n/a` where a metric doesn't apply) and its result. Filter by failed, not evaluated, or changed versus the baseline. **Show** opens a case:
+  - the question;
+  - the expected answer next to the generated one;
+  - the judge's reasons, when the run asked for them. Otherwise **Explain with reasons** re-runs that case alone with reasons, about 8 requests;
+  - whether each expected document was retrieved;
+  - every passage the model was given, with its similarity, marked when it comes from an expected document.
+
+  A case that failed faithfulness usually shows a claim in the generated answer that no passage supports.
+
+**Small differences are noise.** The judge is a model, so the same configuration scores slightly differently from run to run. Run the same configuration twice and note how much each metric moves. That is the run-to-run variance. Treat any change smaller than that as noise, not as an improvement or a regression.
+
+**How this differs from `python -m evals`.** `python -m evals` checks answers with fixed rules: required and forbidden phrases, citations, Markdown. It costs about 2 requests per question, and never calls a judge. This tool asks a model to judge whether answers are faithful to their passages and whether retrieval found what they need, and keeps a history to compare. Use `python -m evals` for quick guardrail checks, and this tool to measure quality before and after a change.
 
 ## 🤖 Agent Orchestrator
 

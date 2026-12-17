@@ -153,6 +153,35 @@ The checks are part of tracing, so turning tracing off (next section) turns them
 
 To trace a local run, put `DD_API_KEY` and `DD_SITE` in your `.env` (see the Datadog block in [`.env.example`](.env.example)). The tests never send traces, even with a key in `.env`.
 
+## 7. Optional: AI Evaluation (free)
+
+The admin **AI Evaluation** page (`/admin/evaluation`) scores answers with model-judged metrics and keeps a history of runs, so you can see whether a change made answers better or worse. The [README](README.md) section "AI Evaluation (judged by a model)" explains the metrics, the dataset and the cost. Everything here stays on free plans.
+
+### Set it up
+
+1. **Create the tables.** In Supabase **SQL Editor**, paste all of [`sql/eval_schema.sql`](sql/eval_schema.sql) and run it once. It creates `eval_runs` and `eval_results` and touches nothing else; running it again is harmless. Until you run it, the page loads but starting a run says to run the script.
+2. **Who can read them.** Row level security is on with no policies, so the public (anon) key can't read or write them. Only the backend, with the service-role key, can.
+3. **Check your Gemini limits.** In [AI Studio](https://aistudio.google.com), confirm the key's project has **no billing** and shows the free tier: on a billed project the same requests are charged. Note the daily limits for `gemini-3.5-flash` (the chat model) and `gemini-3.5-flash-lite` (the judge).
+4. **Optional settings.** Add any `EVAL_*` variable in **yt-rag → Environment**; saving redeploys the service. `render.yaml` stays unchanged. The defaults fit the free tier, but set `EVAL_DAILY_BUDGETS` from your limits, leaving room for visitors:
+
+   ```text
+   EVAL_DAILY_BUDGETS={"gemini-3.5-flash": 10, "gemini-3.5-flash-lite": 400}
+   ```
+
+   A run is refused before any request if it would go over a model's budget for the day (which resets at midnight Pacific), and stops if it reaches one. Every chat or judge model a run uses needs an entry.
+
+### Free-plan rules
+
+- **Render stays one free web service.** Evaluation adds no worker, cron job, disk or second service, none of which Render offers for free, and never needs a plan upgrade.
+- **Keep the page open during a run.** A run started from the page goes on in the background, and the page keeps the service awake while it shows progress. If you close it, the free service may sleep after 15 minutes and the run is marked **interrupted**; results stored so far are kept. For long, unattended runs, use the CLI from your own machine (`python -m app.evaluation`, see the README). Its results appear on the same page.
+- **Small and cheap by default.** The page proposes the 6-case `smoke` subset, about 35 Gemini requests. A full run of 31 cases is about 182.
+- **Supabase.** Two small tables; a full run adds under 200 KB.
+- **Datadog.** If tracing is on, each evaluated case is one `evaluation_case` trace with about 5 LLM spans (4 judge requests and 1 chat request), so a full run is about 155 of the free plan's 40K a month. Filter with `source:evaluation` to see only evaluation traces.
+
+### If the image doesn't include DeepEval
+
+DeepEval, the evaluation library, goes into the Render image only if it fits the free instance's 512 MB. If it was left out, the page still shows every stored run, the scores, the history and the comparisons, and the **Run** controls are replaced by a note with the CLI command. Starting a run from the API then answers `503`. Run evaluations from your machine instead; they're stored in the same Supabase tables.
+
 ## Good to know
 
 - **Cold starts.** A free Render service sleeps after 15 minutes without traffic. The next request wakes it in about a minute; the browser shows a loading page, and the CLI or curl may time out, so retry. Render can also restart free services at any time.

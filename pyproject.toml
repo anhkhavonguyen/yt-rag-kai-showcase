@@ -20,4 +20,8 @@ testpaths = ["tests"]
 pythonpath = ["."]
 # ddtrace (the optional Datadog SDK) registers a pytest plugin that imports the
 # SDK into every run. Tests never use it: tracing is checked with a fake recorder.
-addopts = "-p no:ddtrace"
+# deepeval (app/evaluation/) registers one too, which would import the library
+# and its telemetry into every run; the contract tests import it themselves.
+# pytest-asyncio comes with deepeval; tests run coroutines with asyncio.run, and
+# the plugin only adds a deprecation warning to every run.
+addopts = "-p no:ddtrace -p no:deepeval -p no:asyncio"

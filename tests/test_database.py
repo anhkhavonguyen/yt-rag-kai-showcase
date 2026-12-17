@@ -1,4 +1,5 @@
-"""Database.delete_chunks_except: paged reads, deletes by row id in batches.
+"""Database.delete_chunks_except (paged reads, deletes by row id in batches) and
+Database.list_chunk_texts (paged, read-only).
 
 A stub stands in for the Supabase client and records every query.
 """
@@ -62,7 +63,10 @@ class StubQuery:
 
 class StubClient:
     def __init__(self, chunk_ids):
-        self.rows = [{"id": i + 1, "chunk_id": chunk_id} for i, chunk_id in enumerate(chunk_ids)]
+        self.rows = [
+            {"id": i + 1, "chunk_id": chunk_id, "text": f"text of {chunk_id}"}
+            for i, chunk_id in enumerate(chunk_ids)
+        ]
         self.reads: list[tuple[int, int]] = []
         self.deletes: list[list[int]] = []
         self.fail_delete = False
@@ -130,3 +134,28 @@ def test_a_failed_delete_is_raised():
 def test_page_and_batch_sizes():
     assert database.READ_PAGE_SIZE == 1000
     assert database.DELETE_BATCH_SIZE == 100
+
+
+# --- list_chunk_texts --------------------------------------------------------
+
+
+def test_list_chunk_texts_reads_every_page_and_never_writes():
+    chunk_ids = [f"doc{i}#1" for i in range(1050)]
+    stub = StubClient(chunk_ids)
+
+    chunks = asyncio.run(database_with(stub).list_chunk_texts())
+
+    assert stub.reads == [(0, 999), (1000, 1999)]
+    assert len(chunks) == 1050
+    assert chunks[0] == {"chunk_id": "doc0#1", "text": "text of doc0#1"}
+    assert chunks[-1]["chunk_id"] == "doc1049#1"
+    # The stub has no insert or upsert method, so any write would raise; no delete was made.
+    assert stub.deletes == []
+    assert len(stub.rows) == 1050
+
+
+def test_list_chunk_texts_of_an_empty_table():
+    stub = StubClient([])
+
+    assert asyncio.run(database_with(stub).list_chunk_texts()) == []
+    assert stub.reads == [(0, 999)]

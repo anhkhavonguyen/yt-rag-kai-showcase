@@ -29,6 +29,10 @@ PLACEHOLDER_SETTINGS = {
     "OBSERVABILITY_ENABLED": "false",
     # Datadog application key for `python -m evals` experiments: never used by tests.
     "DD_APP_KEY": "",
+    # DeepEval (app/evaluation/): no telemetry, no .env loading, no file writes.
+    "DEEPEVAL_TELEMETRY_OPT_OUT": "1",
+    "DEEPEVAL_DISABLE_DOTENV": "1",
+    "DEEPEVAL_FILE_SYSTEM": "READ_ONLY",
 }
 
 # Direct assignment (not setdefault): overwrite anything already in the shell.
@@ -38,6 +42,7 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app.core.database  # noqa: E402
+import app.evaluation.judge  # noqa: E402
 import app.main  # noqa: E402
 from app.core import observability  # noqa: E402
 from app.services.chat import ChatUnavailableError, chat_service  # noqa: E402
@@ -62,9 +67,14 @@ def block_external_services(monkeypatch):
     def forbid_supabase(*args, **kwargs):
         raise AssertionError("Test tried to create a Supabase client")
 
+    def forbid_judge_client(*args, **kwargs):
+        raise AssertionError("Test tried to create a real judge client")
+
     monkeypatch.setattr(app.core.database, "create_client", forbid_supabase)
     monkeypatch.setattr(embedding_service, "openai_client", _ForbiddenClient("OpenAI embeddings"))
     monkeypatch.setattr(chat_service, "client", _ForbiddenClient("chat model"))
+    monkeypatch.setattr(app.evaluation.judge, "AsyncOpenAI", forbid_judge_client)
+    monkeypatch.setattr(app.evaluation.judge, "OpenAI", forbid_judge_client)
 
 
 @pytest.fixture(autouse=True)
@@ -230,6 +240,10 @@ class FakeDatabase:
         self.search_calls.append((query_embedding, top_k))
         return self.search_results[:top_k]
 
+    async def list_chunk_texts(self):
+        """Read-only, like the real method: every stored chunk's ID and text."""
+        return [{"chunk_id": chunk_id, "text": chunk.get("text", "")} for chunk_id, chunk in self.stored.items()]
+
     async def health_check(self):
         return self.healthy
 
@@ -247,6 +261,101 @@ class FakeChatService:
         if self.unavailable:
             raise ChatUnavailableError("Chat model request failed (RateLimitError)")
         return self.answer
+
+
+class FakeEvaluationStore:
+    """In-memory stand-in for app.evaluation.store.EvaluationStore, with the same methods.
+
+    Runs are dicts keyed by ID; results are lists per run. `calls` lists each
+    method called, in order. Set `is_ready = False` to simulate missing tables.
+    """
+
+    def __init__(self):
+        self.is_ready = True
+        self.runs: dict[str, dict] = {}
+        self.results: dict[str, list[dict]] = {}
+        self.calls: list[str] = []
+
+    @staticmethod
+    def _now(now):
+        from app.evaluation.store import utc_now
+        return now or utc_now()
+
+    @staticmethod
+    def _iso(moment):
+        from datetime import timezone
+        return moment.astimezone(timezone.utc).isoformat()
+
+    def ready(self):
+        self.calls.append("ready")
+        return self.is_ready
+
+    def mark_stale_interrupted(self, now=None):
+        from app.evaluation.store import is_stale
+        self.calls.append("mark_stale_interrupted")
+        now = self._now(now)
+        for run in self.runs.values():
+            if is_stale(run, now):
+                run.update(status="interrupted", finished_at=self._iso(now))
+
+    def active_run(self, now=None):
+        from app.evaluation.store import is_stale
+        self.calls.append("active_run")
+        now = self._now(now)
+        running = [r for r in self.runs.values() if r["status"] == "running" and not is_stale(r, now)]
+        return max(running, key=lambda r: r["started_at"]) if running else None
+
+    def create_run(self, run):
+        self.calls.append("create_run")
+        now = self._iso(self._now(None))
+        self.runs[run["id"]] = {"summary": None, "requests": {}, "error": None, "finished_at": None,
+                                "started_at": now, "heartbeat_at": now, **run}
+        self.results[run["id"]] = []
+
+    def add_result(self, run_id, result, requests, now=None):
+        self.calls.append("add_result")
+        self.results[run_id].append({**result, "run_id": run_id})
+        self.runs[run_id].update(heartbeat_at=self._iso(self._now(now)), requests=dict(requests))
+
+    def heartbeat(self, run_id, requests, now=None):
+        self.calls.append("heartbeat")
+        self.runs[run_id].update(heartbeat_at=self._iso(self._now(now)), requests=dict(requests))
+
+    def finish_run(self, run_id, status, summary, requests, error=None, now=None):
+        self.calls.append("finish_run")
+        moment = self._iso(self._now(now))
+        self.runs[run_id].update(status=status, summary=summary, requests=dict(requests), error=error,
+                                 heartbeat_at=moment, finished_at=moment)
+
+    def requests_since(self, start):
+        self.calls.append("requests_since")
+        totals: dict[str, int] = {}
+        for run in self.runs.values():
+            if run["started_at"] >= self._iso(start):
+                for model, count in run.get("requests", {}).items():
+                    totals[model] = totals.get(model, 0) + count
+        return totals
+
+    def results_count(self, run_id):
+        self.calls.append("results_count")
+        return len(self.results.get(run_id, []))
+
+    def list_runs(self, limit=20):
+        self.calls.append("list_runs")
+        limit = max(1, min(limit, 100))
+        return sorted(self.runs.values(), key=lambda r: r["started_at"], reverse=True)[:limit]
+
+    def get_run(self, run_id):
+        self.calls.append("get_run")
+        run = self.runs.get(str(run_id))
+        if run is None:
+            return None
+        return {**run, "results": sorted(self.results[str(run_id)], key=lambda r: r["position"])}
+
+
+@pytest.fixture
+def fake_store():
+    return FakeEvaluationStore()
 
 
 @pytest.fixture

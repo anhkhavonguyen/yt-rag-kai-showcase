@@ -85,3 +85,56 @@ def test_datadog_key_in_env_file_does_not_turn_tracing_on(tmp_path):
     env_file.write_text("DD_API_KEY=real-datadog-key\nOBSERVABILITY_ENABLED=true\n", encoding="utf-8")
 
     assert observability.setup(Settings(_env_file=env_file)) is False
+
+
+# --- Evaluation settings (app/evaluation/) -------------------------------------
+
+
+def _eval_settings(tmp_path, monkeypatch, **env):
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    return Settings(_env_file=tmp_path / "missing.env")
+
+
+def test_evaluation_defaults_fit_the_free_tier(tmp_path, monkeypatch):
+    settings = _eval_settings(tmp_path, monkeypatch)
+
+    assert settings.eval_judge_model == "gemini-3.5-flash-lite"
+    assert settings.eval_metric_labels == ("faithfulness", "contextual_recall")
+    assert settings.eval_include_reason is False
+    assert settings.eval_request_interval_seconds == 6.0
+    assert settings.eval_daily_budgets == {"gemini-3.5-flash": 10, "gemini-3.5-flash-lite": 400}
+    assert settings.eval_thresholds() == {"faithfulness": 0.8, "contextual_recall": 0.7}
+
+
+@pytest.mark.parametrize("env, field", [
+    ({"EVAL_THRESHOLD_FAITHFULNESS": "1.5"}, "eval_threshold_faithfulness"),
+    ({"EVAL_REQUEST_INTERVAL_SECONDS": "-1"}, "eval_request_interval_seconds"),
+    ({"EVAL_JUDGE_MODEL": ""}, "eval_judge_model"),
+    ({"EVAL_JUDGE_MODEL": "   "}, "eval_judge_model"),
+    ({"EVAL_METRICS": "contextual_recall"}, "eval_metrics"),
+    ({"EVAL_METRICS": "faithfulness,bleu"}, "eval_metrics"),
+    ({"EVAL_DAILY_BUDGETS": '{"m": -1}'}, "eval_daily_budgets"),
+])
+def test_invalid_evaluation_settings_are_refused(tmp_path, monkeypatch, env, field):
+    with pytest.raises(ValidationError) as error:
+        _eval_settings(tmp_path, monkeypatch, **env)
+    assert [e["loc"] for e in error.value.errors()] == [(field,)]
+
+
+def test_all_four_metrics_load_in_display_order(tmp_path, monkeypatch):
+    settings = _eval_settings(
+        tmp_path, monkeypatch,
+        EVAL_METRICS="faithfulness,answer_relevancy,contextual_precision,contextual_recall",
+    )
+
+    assert settings.eval_metric_labels == (
+        "faithfulness", "contextual_recall", "answer_relevancy", "contextual_precision",
+    )
+    assert set(settings.eval_thresholds()) == set(settings.eval_metric_labels)
+
+
+def test_budgets_parse_from_json(tmp_path, monkeypatch):
+    settings = _eval_settings(tmp_path, monkeypatch, EVAL_DAILY_BUDGETS='{"gemini-3.5-flash-lite": 120}')
+
+    assert settings.eval_daily_budgets == {"gemini-3.5-flash-lite": 120}

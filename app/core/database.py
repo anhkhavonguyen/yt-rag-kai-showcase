@@ -194,6 +194,36 @@ class Database:
             logger.error(f"Failed to delete stale chunks: {e}")
             raise
 
+    async def list_chunk_texts(self) -> List[Dict[str, str]]:
+        """
+        Every chunk's ID and text, as [{"chunk_id", "text"}], ordered by row id.
+
+        Read-only. Rows are read in pages, because PostgREST caps a read at 1000
+        rows. Used by evaluation runs to check the knowledge base holds the
+        expected documents and to fingerprint it.
+        """
+        try:
+            client = self.get_client(admin=True)
+            chunks: List[Dict[str, str]] = []
+            start = 0
+            while True:
+                result = (
+                    client.table('rag_chunks')
+                    .select('id, chunk_id, text')
+                    .order('id')
+                    .range(start, start + READ_PAGE_SIZE - 1)
+                    .execute()
+                )
+                rows = result.data or []
+                chunks.extend({'chunk_id': row['chunk_id'], 'text': row.get('text') or ''} for row in rows)
+                if len(rows) < READ_PAGE_SIZE:
+                    break
+                start += READ_PAGE_SIZE
+            return chunks
+        except Exception as e:
+            logger.error(f"Failed to list chunks: {type(e).__name__}")
+            raise
+
     async def vector_search(self, query_embedding: List[float], top_k: int = 6) -> List[Dict[str, Any]]:
         """
         Perform vector similarity search using Supabase SDK.
