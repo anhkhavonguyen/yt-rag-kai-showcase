@@ -1,0 +1,453 @@
+"""Evaluation runs: pre-flight refusals, the configuration snapshot, and the case loop.
+
+The real RAG pipeline runs on the conftest fakes; a scripted metric backend
+stands in for DeepEval; runs are stored in FakeEvaluationStore.
+"""
+
+import asyncio
+from datetime import timedelta
+
+import pytest
+
+from app.core import observability
+from app.core.config import Settings
+from app.data.default_documents import DEFAULT_DOCUMENTS
+from app.evaluation import runner
+from app.evaluation.judge import JudgeRateLimited, RequestPacer
+from app.evaluation.runner import RunRequest
+from app.evaluation.scoring import JUDGE_CALLS, applicable_metrics, metric_entry
+from app.evaluation.store import utc_now
+from app.services.chat import ChatUnavailableError
+from app.services.chunker import chunker
+from conftest import FakeRecorder
+
+CHAT = "test-chat-model"
+JUDGE = "gemini-3.5-flash-lite"
+ROWS = [
+    {"chunk_id": "kai_overview_v1#1", "source": "o.md", "text": "Kai is a Team Lead in Ho Chi Minh City.", "similarity": 0.82},
+    {"chunk_id": "kai_dxc_v1#1", "source": "d.md", "text": "Kai was at DXC from 2014 to 2016.", "similarity": 0.61},
+]
+
+
+def eval_settings(**overrides):
+    values = {"eval_daily_budgets": {CHAT: 100, JUDGE: 400}, "eval_request_interval_seconds": 0.0}
+    values.update(overrides)
+    return Settings().model_copy(update=values)
+
+
+def seed_defaults(fake_db):
+    for chunk in chunker.chunk_documents(DEFAULT_DOCUMENTS):
+        fake_db.stored[chunk["chunk_id"]] = {"chunk_id": chunk["chunk_id"], "text": chunk["text"]}
+
+
+@pytest.fixture
+def pipeline(rag, fake_db):
+    seed_defaults(fake_db)
+    fake_db.search_results = list(ROWS)
+    return rag
+
+
+class ScriptedChat:
+    """Answers every question, except those listed as unavailable (extractive fallback)."""
+
+    def __init__(self, unavailable=()):
+        self.unavailable = set(unavailable)
+        self.calls = []
+
+    async def generate_answer(self, query, context_blocks):
+        self.calls.append(query)
+        if query in self.unavailable:
+            raise ChatUnavailableError("Chat model request failed (RateLimitError)")
+        return f"Answer to: {query} [kai_overview_v1#1]"
+
+
+class FakeBackend:
+    """Stands in for DeepEval. Scores come from `script[(case_id, label)]`: a number, or an exception to raise."""
+
+    def __init__(self, script=None, default=0.9, reason="SECRET-REASON-TEXT"):
+        self.script = script or {}
+        self.default = default
+        self.reason = reason
+        self.asked: list[tuple[str, list[str]]] = []
+        self.measured: list[tuple[str, str]] = []
+        self.loaded = False
+        self.budget = None
+        self.settings = None
+
+    def load(self):
+        self.loaded = True
+
+    def judge(self, settings, pacer, budget):
+        self.settings, self.budget = settings, budget
+        return "scripted-judge"
+
+    def build_metrics(self, case, judge, enabled, thresholds, include_reason):
+        assert judge == "scripted-judge"
+        labels = applicable_metrics(case.answerable, enabled)
+        self.asked.append((case.id, labels))
+        self.thresholds, self.include_reason = thresholds, include_reason
+        return {label: label for label in labels}
+
+    def build_test_case(self, case, answer, passages):
+        return {"case": case, "answer": answer, "passages": passages}
+
+    async def measure(self, metrics, test_case):
+        [(label, _)] = metrics.items()
+        case_id = test_case["case"].id
+        self.measured.append((case_id, label))
+        for _ in range(JUDGE_CALLS[label][0]):
+            self.budget.reserve(self.settings.eval_judge_model)
+        outcome = self.script.get((case_id, label), self.default)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if outcome == "error":
+            return {label: {"error": "JudgeUnavailableError"}}
+        return {label: metric_entry(outcome, self.thresholds[label], self.reason if self.include_reason else None)}
+
+
+def prepare(request, store, rag, settings, **kwargs):
+    return asyncio.run(runner.preflight(request, store=store, rag=rag, settings=settings, trigger="cli", **kwargs))
+
+
+def run_eval(request, store, rag, settings=None, backend=None):
+    settings = settings or eval_settings()
+    backend = backend or FakeBackend()
+    prepared = prepare(request, store, rag, settings)
+    store.create_run(prepared.row())
+    status = asyncio.run(runner.execute(prepared, store=store, rag=rag, settings=settings, backend=backend,
+                                        pacer=RequestPacer(0)))
+    return prepared, status, store.get_run(prepared.id), backend
+
+
+def no_model_requests(fake_chat, fake_embedding):
+    return fake_chat.calls == [] and fake_embedding.embedded_texts == []
+
+
+# --- Pre-flight refusals: each before any model request -------------------------------------
+
+
+def test_unknown_case_id_is_refused(pipeline, fake_store, fake_chat, fake_embedding):
+    with pytest.raises(runner.SelectionRefused, match="nope"):
+        prepare(RunRequest(case_ids=["nope"]), fake_store, pipeline, eval_settings())
+    assert no_model_requests(fake_chat, fake_embedding)
+
+
+def test_unknown_tag_is_refused(pipeline, fake_store, fake_chat, fake_embedding):
+    with pytest.raises(runner.SelectionRefused, match="nope"):
+        prepare(RunRequest(tags=["nope"]), fake_store, pipeline, eval_settings())
+    assert no_model_requests(fake_chat, fake_embedding)
+
+
+def test_top_k_out_of_range_is_refused(pipeline, fake_store):
+    with pytest.raises(runner.SelectionRefused, match="top_k"):
+        prepare(RunRequest(tags=["smoke"], top_k=21), fake_store, pipeline, eval_settings())
+
+
+def test_deepeval_unavailable_is_refused(pipeline, fake_store, fake_chat, fake_embedding, monkeypatch):
+    monkeypatch.setattr(runner.deepeval_metrics, "deepeval_installed", lambda: False)
+
+    with pytest.raises(runner.LibraryUnavailable, match="python -m app.evaluation"):
+        prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, eval_settings())
+    assert no_model_requests(fake_chat, fake_embedding)
+
+
+def test_dry_run_checks_work_without_deepeval(pipeline, fake_store, monkeypatch):
+    monkeypatch.setattr(runner.deepeval_metrics, "deepeval_installed", lambda: False)
+
+    prepared = prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, eval_settings(),
+                       require_library=False, check_active=False)
+
+    assert prepared.describe()["case_count"] == 6
+
+
+def test_missing_storage_is_refused(pipeline, fake_store, fake_chat, fake_embedding):
+    fake_store.is_ready = False
+
+    with pytest.raises(runner.StorageUnavailable, match="eval_schema.sql"):
+        prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, eval_settings())
+    assert no_model_requests(fake_chat, fake_embedding)
+
+
+def test_an_active_run_is_refused(pipeline, fake_store, fake_chat, fake_embedding):
+    fake_store.create_run({"id": "busy", "status": "running", "trigger": "admin"})
+
+    with pytest.raises(runner.RunActive):
+        prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, eval_settings())
+    assert no_model_requests(fake_chat, fake_embedding)
+
+
+def test_knowledge_base_missing_a_document_is_refused_by_name(pipeline, fake_db, fake_store, fake_chat,
+                                                              fake_embedding):
+    for chunk_id in [c for c in fake_db.stored if c.startswith("kai_dxc_v1")]:
+        del fake_db.stored[chunk_id]
+
+    with pytest.raises(runner.KnowledgeBaseMismatch, match="kai_dxc_v1"):
+        prepare(RunRequest(case_ids=["dxc-project"]), fake_store, pipeline, eval_settings())
+    assert no_model_requests(fake_chat, fake_embedding)
+
+
+def test_budget_overrun_is_refused_with_model_and_numbers(pipeline, fake_store, fake_chat, fake_embedding):
+    fake_store.create_run({"id": "earlier", "status": "completed", "trigger": "cli",
+                           "started_at": utc_now().isoformat(), "requests": {CHAT: 8}})
+    settings = eval_settings(eval_daily_budgets={CHAT: 10, JUDGE: 400})
+
+    with pytest.raises(runner.BudgetRefused) as error:
+        prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, settings)
+
+    message = str(error.value)
+    assert CHAT in message and "8 used" in message and "6 needed" in message and "budget 10" in message
+    assert no_model_requests(fake_chat, fake_embedding)
+
+
+def test_requests_before_the_quota_day_dont_count(pipeline, fake_store):
+    yesterday = (utc_now() - timedelta(days=2)).isoformat()
+    fake_store.create_run({"id": "old", "status": "completed", "trigger": "cli", "started_at": yesterday,
+                           "requests": {CHAT: 10}})
+    settings = eval_settings(eval_daily_budgets={CHAT: 10, JUDGE: 400})
+
+    prepared = prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, settings)
+
+    assert prepared.budget[CHAT] == {"used": 0, "limit": 10}
+
+
+def test_judge_model_without_a_budget_is_refused(pipeline, fake_store, fake_chat, fake_embedding):
+    settings = eval_settings(eval_daily_budgets={CHAT: 100})
+
+    with pytest.raises(runner.BudgetRefused, match=f"no daily budget for {JUDGE}"):
+        prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, settings)
+    assert no_model_requests(fake_chat, fake_embedding)
+
+
+def test_a_stale_run_is_marked_interrupted_and_does_not_block(pipeline, fake_store):
+    stale = (utc_now() - timedelta(minutes=12)).isoformat()
+    fake_store.create_run({"id": "stale", "status": "running", "trigger": "admin",
+                           "started_at": stale, "heartbeat_at": stale})
+
+    prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, eval_settings())
+
+    assert fake_store.runs["stale"]["status"] == "interrupted"
+
+
+# --- The configuration snapshot ---------------------------------------------------------------
+
+
+def test_snapshot_records_models_metrics_and_budgets(pipeline, fake_store):
+    prepared = prepare(RunRequest(tags=["smoke"], top_k=3), fake_store, pipeline, eval_settings())
+
+    config = prepared.config
+    assert config["chat_model"] == CHAT and config["judge_model"] == JUDGE
+    assert config["embed_model"] == "test-embed-model"
+    assert config["top_k"] == 3
+    assert config["metrics"] == ["faithfulness", "contextual_recall"]
+    assert config["include_reason"] is False
+    assert config["deepeval_version"] == "4.3.7"
+    assert config["budgets"] == {CHAT: 100, JUDGE: 400}
+    assert len(config["prompt_version"]) == 8
+    assert prepared.row()["case_ids"] == ["who-is-kai", "dxc-project", "production-incidents",
+                                          "dxc-vs-orient", "build-with-ai-organizer", "rates"]
+
+
+def test_default_chunks_match_the_defaults_and_an_edit_does_not(pipeline, fake_db, fake_store):
+    matching = prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, eval_settings())
+    first = next(iter(fake_db.stored))
+    fake_db.stored[first]["text"] += " Edited."
+    edited = prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, eval_settings())
+
+    assert matching.config["kb_matches_defaults"] is True
+    assert edited.config["kb_matches_defaults"] is False
+    assert edited.config["kb_fingerprint"] != matching.config["kb_fingerprint"]
+
+
+def test_commit_prefers_render(monkeypatch):
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "abcdef1234567890")
+
+    assert runner.current_commit() == "abcdef1"
+
+
+def test_prompt_version_follows_the_system_prompt(monkeypatch):
+    before = runner.prompt_version()
+    monkeypatch.setattr("app.services.chat.SYSTEM_PROMPT", "a different prompt")
+
+    assert runner.prompt_version() != before
+
+
+# --- The case loop ------------------------------------------------------------------------------
+
+
+def test_results_are_stored_in_order_with_snapshot_passages_and_hit(pipeline, fake_store):
+    prepared, status, run, backend = run_eval(RunRequest(tags=["smoke"]), fake_store, pipeline)
+
+    assert status == "completed"
+    assert backend.loaded
+    results = run["results"]
+    assert [r["case_id"] for r in results] == [c.id for c in prepared.cases]
+    first = results[0]
+    assert first["question"] == "Who is Kai?" and first["expected_documents"] == ["kai_overview_v1", "kai_current_role_v1"]
+    assert first["answer_mode"] == "generated"
+    assert first["passages"] == [{"chunk_id": r["chunk_id"], "text": r["text"], "similarity": r["similarity"]} for r in ROWS]
+    assert first["expected_document_hit"] is True
+    dxc_vs_orient = next(r for r in results if r["case_id"] == "build-with-ai-organizer")
+    assert dxc_vs_orient["expected_document_hit"] is False
+    rates = next(r for r in results if r["case_id"] == "rates")
+    assert rates["expected_document_hit"] is None
+    assert run["status"] == "completed"
+    assert run["summary"]["counts"] == {"selected": 6, "evaluated": 6, "passed": 6, "failed": 0, "not_evaluated": 0}
+
+
+def test_default_metrics_unanswerable_cases_get_faithfulness_only(pipeline, fake_store):
+    _, _, run, backend = run_eval(RunRequest(tags=["smoke"]), fake_store, pipeline)
+
+    asked = dict(backend.asked)
+    assert asked["rates"] == ["faithfulness"]
+    assert asked["who-is-kai"] == ["faithfulness", "contextual_recall"]
+    assert all(label in ("faithfulness", "contextual_recall") for _, labels in backend.asked for label in labels)
+    rates = next(r for r in run["results"] if r["case_id"] == "rates")
+    assert rates["scores"]["contextual_recall"] == {"applicable": False}
+
+
+def test_extractive_answer_is_not_evaluated_and_not_judged(pipeline, fake_store, monkeypatch):
+    chat = ScriptedChat(unavailable={"Who is Kai?"})
+    monkeypatch.setattr(pipeline, "chat_service", chat)
+
+    _, status, run, backend = run_eval(RunRequest(tags=["smoke"]), fake_store, pipeline)
+
+    first = run["results"][0]
+    assert first["status"] == "not_evaluated" and first["answer_mode"] == "extractive"
+    assert "who-is-kai" not in dict(backend.asked)
+    assert status == "partial"
+
+
+def test_three_extractive_answers_in_a_row_stop_the_run(pipeline, fake_store, monkeypatch):
+    chat = ScriptedChat(unavailable={"Who is Kai?", "What project did Kai work on at DXC Technology?",
+                                     "How does Kai handle production issues on the DEKRA platform?"})
+    monkeypatch.setattr(pipeline, "chat_service", chat)
+
+    _, status, run, _ = run_eval(RunRequest(tags=["smoke"]), fake_store, pipeline)
+
+    assert status == "partial"
+    assert len(chat.calls) == 3
+    rest = run["results"][3:]
+    assert len(rest) == 3
+    assert all(r["status"] == "not_evaluated" and r["reason"].startswith("stopped early") for r in rest)
+    assert run["summary"]["stop_reason"] == "stopped early: model unavailable on 3 consecutive cases"
+
+
+def test_judge_rate_limited_stops_the_run_at_once(pipeline, fake_store, fake_embedding):
+    backend = FakeBackend(script={("dxc-project", "faithfulness"): JudgeRateLimited(JUDGE)})
+
+    _, status, run, _ = run_eval(RunRequest(tags=["smoke"]), fake_store, pipeline, backend=backend)
+
+    assert status == "partial"
+    assert backend.measured[-1] == ("dxc-project", "faithfulness")
+    assert len(fake_embedding.embedded_texts) == 2  # no pipeline call after the stop
+    second = run["results"][1]
+    assert second["status"] == "not_evaluated" and second["reason"] == "stopped early: judge rate-limited"
+    assert all(r["reason"] == "stopped early: judge rate-limited" for r in run["results"][2:])
+
+
+def test_budget_reached_mid_run_stops_and_requests_match_attempts(pipeline, fake_store):
+    # Pre-flight passes; then the judge budget turns out smaller than the run needs
+    # (as when retries use more requests than estimated). who-is-kai uses 4 judge
+    # requests, and dxc-project's faithfulness needs 3 more than the 2 left.
+    settings = eval_settings()
+    prepared = prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, settings)
+    prepared.budgets[JUDGE] = 6
+    fake_store.create_run(prepared.row())
+    backend = FakeBackend()
+
+    status = asyncio.run(runner.execute(prepared, store=fake_store, rag=pipeline, settings=settings,
+                                        backend=backend, pacer=RequestPacer(0)))
+    run = fake_store.get_run(prepared.id)
+
+    assert status == "partial"
+    assert run["results"][1]["reason"] == f"stopped early: daily budget reached for {JUDGE}"
+    assert run["requests"] == {CHAT: 2, "test-embed-model": 2, JUDGE: 6}
+    assert backend.budget.counts == run["requests"]
+    assert all(r["reason"].startswith("stopped early: daily budget") for r in run["results"][2:])
+
+
+def test_a_metric_error_makes_the_case_an_error(pipeline, fake_store):
+    backend = FakeBackend(script={("who-is-kai", "faithfulness"): "error"})
+
+    _, status, run, _ = run_eval(RunRequest(case_ids=["who-is-kai"]), fake_store, pipeline, backend=backend)
+
+    assert run["results"][0]["status"] == "error"
+    assert status == "partial"
+
+
+def test_the_knowledge_base_is_never_written(pipeline, fake_db, fake_store):
+    run_eval(RunRequest(tags=["smoke"]), fake_store, pipeline)
+
+    assert fake_db.writes == []
+
+
+def test_unexpected_error_fails_the_run_by_type_only(pipeline, fake_store):
+    backend = FakeBackend()
+    backend.load = lambda: (_ for _ in ()).throw(RuntimeError("secret-xyz detail"))
+
+    _, status, run, _ = run_eval(RunRequest(tags=["smoke"]), fake_store, pipeline, backend=backend)
+
+    assert status == "failed"
+    assert run["status"] == "failed" and run["error"] == "RuntimeError"
+    assert "secret-xyz" not in repr(run)
+
+
+def test_budget_reached_before_the_pipeline_records_the_case(pipeline, fake_store, fake_embedding):
+    settings = eval_settings(eval_daily_budgets={CHAT: 100, JUDGE: 400})
+    prepared = prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, settings)
+    prepared.used_today[CHAT] = 99  # one chat request left
+    fake_store.create_run(prepared.row())
+
+    status = asyncio.run(runner.execute(prepared, store=fake_store, rag=pipeline, settings=settings,
+                                        backend=FakeBackend(), pacer=RequestPacer(0)))
+
+    results = fake_store.get_run(prepared.id)["results"]
+    assert status == "partial"
+    assert results[0]["status"] == "evaluated"
+    assert results[1]["reason"] == f"stopped early: daily budget reached for {CHAT}"
+    assert len(fake_embedding.embedded_texts) == 1
+
+
+# --- Tracing ----------------------------------------------------------------------------------------
+
+
+def test_each_case_is_one_evaluation_trace_with_scores(pipeline, fake_store, recorder):
+    run_eval(RunRequest(tags=["smoke"]), fake_store, pipeline, settings=eval_settings(eval_include_reason=True))
+
+    roots = recorder.roots()
+    assert [r["name"] for r in roots] == ["evaluation_case"] * 6
+    first = roots[0]
+    assert first["tags"]["source"] == "evaluation"
+    assert first["tags"]["eval_case_id"] == "who-is-kai"
+    assert [(c["kind"], c["name"]) for c in recorder.children(first)] == [("workflow", "answer_question"), ("task", "judge")]
+    evaluations = recorder.evaluations(first)
+    assert evaluations["faithfulness"] == (0.9, "pass")
+    assert evaluations["contextual_recall"] == (0.9, "pass")
+    assert evaluations["expected_document_hit"] == (True, "pass")
+    assert "SECRET-REASON-TEXT" not in recorder.dump()
+
+
+def test_text_capture_off_sends_no_question_or_answer(pipeline, fake_store):
+    fake = FakeRecorder()
+    observability.use_recorder(fake, capture_text=False)
+
+    run_eval(RunRequest(case_ids=["who-is-kai"]), fake_store, pipeline)
+
+    dump = fake.dump()
+    assert "Who is Kai?" not in dump
+    assert "Answer to" not in dump
+    assert recorder_has_scores(fake)
+
+
+def recorder_has_scores(fake):
+    root = fake.roots()[0]
+    return "faithfulness" in fake.evaluations(root)
+
+
+def test_tracing_off_records_nothing_and_still_runs(pipeline, fake_store):
+    fake = FakeRecorder()  # never installed: tracing stays off
+
+    _, status, _, _ = run_eval(RunRequest(case_ids=["who-is-kai"]), fake_store, pipeline)
+
+    assert status == "completed"
+    assert fake.spans == []

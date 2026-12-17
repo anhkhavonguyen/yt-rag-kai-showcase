@@ -63,6 +63,12 @@ jobs:
       # tests/conftest.py supplies placeholder settings and blocks every
       # external service, so no credentials are needed here.
       - name: Pytest
+        env:
+          # DeepEval (app/evaluation/): no telemetry, no .env loading, no file
+          # writes. conftest.py sets these too; this covers collection time.
+          DEEPEVAL_TELEMETRY_OPT_OUT: "1"
+          DEEPEVAL_DISABLE_DOTENV: "1"
+          DEEPEVAL_FILE_SYSTEM: READ_ONLY
         run: pytest
 
   docker-build:

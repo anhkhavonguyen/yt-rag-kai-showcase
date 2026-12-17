@@ -6,14 +6,27 @@ Configuration management for the RAG application.
 Handles environment variables and application settings.
 """
 
-from typing import Literal, Optional
+from typing import Dict, Literal, Optional, Tuple
 from pydantic_settings import BaseSettings
-from pydantic import Field
+from pydantic import Field, field_validator
 
 # Used when OPENAI_BASE_URL is unset or empty. Passed explicitly because the
 # OpenAI SDK would otherwise fall back to the raw OPENAI_BASE_URL environment
 # variable, and an empty value there yields an unusable client.
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+
+# Evaluation metrics (app/evaluation/), in display order. Faithfulness is always on.
+EVAL_METRIC_LABELS: Tuple[str, ...] = (
+    "faithfulness",
+    "contextual_recall",
+    "answer_relevancy",
+    "contextual_precision",
+)
+# Requests evaluation runs may make per model per quota day (midnight Pacific).
+# Sized for Gemini's free tier: about half of Flash's reported ~20 a day, leaving
+# the rest for visitors, and 400 of Flash-Lite's reported ~500. Set real values
+# from AI Studio. A model without an entry is never called by a run.
+DEFAULT_EVAL_DAILY_BUDGETS: Dict[str, int] = {"gemini-3.5-flash": 10, "gemini-3.5-flash-lite": 400}
 
 
 class Settings(BaseSettings):
@@ -75,7 +88,60 @@ class Settings(BaseSettings):
     # Send `dimensions=embedding_dimensions` with each embedding request. Turn off
     # for OpenAI-compatible providers that reject the parameter.
     embedding_send_dimensions: bool = Field(default=True)
-    
+
+    # LLM-judged evaluation (app/evaluation/, README "AI Evaluation"). Read by the
+    # web app and by `python -m app.evaluation`. Defaults fit Gemini's free tier.
+    # The judge: the lowest-cost Gemini model, with its own quota.
+    eval_judge_model: str = Field(default="gemini-3.5-flash-lite")
+    # Metrics to score, comma-separated; must include faithfulness.
+    eval_metrics: str = Field(default="faithfulness,contextual_recall")
+    eval_threshold_faithfulness: float = Field(default=0.8, ge=0, le=1)
+    eval_threshold_contextual_recall: float = Field(default=0.7, ge=0, le=1)
+    eval_threshold_answer_relevancy: float = Field(default=0.7, ge=0, le=1)
+    eval_threshold_contextual_precision: float = Field(default=0.7, ge=0, le=1)
+    # Metric reasons cost one extra judge request per metric; off by default.
+    eval_include_reason: bool = Field(default=False)
+    # Minimum seconds between the starts of a run's model requests.
+    eval_request_interval_seconds: float = Field(default=6.0, ge=0)
+    # JSON object: model -> requests evaluation may make on it per quota day.
+    eval_daily_budgets: Dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_EVAL_DAILY_BUDGETS))
+
+    @field_validator("eval_judge_model")
+    @classmethod
+    def _judge_model_not_empty(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("EVAL_JUDGE_MODEL must name a model")
+        return value
+
+    @field_validator("eval_metrics")
+    @classmethod
+    def _known_metrics_with_faithfulness(cls, value: str) -> str:
+        labels = [label.strip() for label in value.split(",") if label.strip()]
+        unknown = [label for label in labels if label not in EVAL_METRIC_LABELS]
+        if unknown:
+            raise ValueError(f"EVAL_METRICS has unknown metric(s): {', '.join(unknown)}")
+        if "faithfulness" not in labels:
+            raise ValueError("EVAL_METRICS must include faithfulness")
+        # Normalized, in display order, without duplicates.
+        return ",".join(label for label in EVAL_METRIC_LABELS if label in labels)
+
+    @field_validator("eval_daily_budgets")
+    @classmethod
+    def _budgets_not_negative(cls, value: Dict[str, int]) -> Dict[str, int]:
+        if any(count < 0 for count in value.values()):
+            raise ValueError("EVAL_DAILY_BUDGETS values must be 0 or more")
+        return value
+
+    @property
+    def eval_metric_labels(self) -> Tuple[str, ...]:
+        """The enabled evaluation metrics, in display order."""
+        return tuple(self.eval_metrics.split(","))
+
+    def eval_thresholds(self) -> Dict[str, float]:
+        """Pass threshold of each enabled evaluation metric."""
+        return {label: getattr(self, f"eval_threshold_{label}") for label in self.eval_metric_labels}
+
     class Config:
         """Pydantic configuration."""
         env_file = ".env"

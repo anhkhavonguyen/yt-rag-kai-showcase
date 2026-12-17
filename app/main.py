@@ -9,6 +9,7 @@ Provides endpoints for document seeding and question answering with citations.
 import hmac
 import logging
 import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import Optional
 from urllib.parse import urlsplit
@@ -17,14 +18,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, RedirectResponse, Response, JSONResponse
+from pydantic import ValidationError
 
 from .core import admin_session, observability
 from .core.config import get_settings
 from .core.database import db
-from .models.requests import SeedRequest, AnswerRequest
+from .models.requests import SeedRequest, AnswerRequest, EvaluationRunRequest
 from .models.responses import SeedResponse, AnswerResponse, HealthResponse
 from .services.rag import rag_service
 from .data.default_documents import DEFAULT_DOCUMENTS
+# AI Evaluation (admin only). None of these import DeepEval; a run does, in the background.
+from .evaluation import runner as evaluation_runner
+from .evaluation.dataset import DatasetError, load_dataset
+from .evaluation.manager import manager as evaluation_manager
+from .evaluation.metrics import deepeval_installed
+from .evaluation.scoring import budget_status, quota_day_start
+from .evaluation.store import EvaluationStore, effective_status, utc_now
 
 # Configure logging
 logging.basicConfig(
@@ -110,6 +119,29 @@ async def require_seed_access(
     )
 
 
+async def require_admin_read(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_seed_bearer),
+) -> None:
+    """Let only the admin read evaluation runs, when SEED_TOKEN is configured.
+
+    Accepts the bearer token or a valid session cookie, with no Origin check:
+    browsers send no Origin on same-origin GETs, the SameSite=Strict cookie never
+    comes from another site, and these GETs change nothing.
+    """
+    expected = settings.seed_token
+    if not expected:
+        return
+    provided = credentials.credentials if credentials else ""
+    if _is_seed_token(provided, expected) or _has_admin_session(request, expected):
+        return
+    raise HTTPException(
+        status_code=401,
+        detail="Missing or invalid admin token",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 def warn_if_seed_unprotected() -> None:
     """Log a warning when a production deployment leaves /seed open."""
     if settings.environment == "production" and not settings.seed_token:
@@ -143,6 +175,8 @@ async def lifespan(app: FastAPI):
     
     # Shutdown
     logger.info("Shutting down RAG API application")
+    # A dashboard evaluation still running is cancelled and marked interrupted.
+    await evaluation_manager.shutdown()
     await db.disconnect()
     # Send traces still buffered, e.g. when the free instance spins down.
     try:
@@ -238,6 +272,124 @@ async def admin_sign_in(request: Request):
         samesite="strict",
     )
     return response
+
+
+@app.get("/admin/evaluation", include_in_schema=False)
+async def evaluation_page(request: Request):
+    """Serve the AI Evaluation page to the signed-in admin, else 303 to /admin/login. Never cached."""
+    if admin_signed_in(request):
+        return FileResponse("static/admin-evaluation.html", headers=_NO_STORE)
+    return RedirectResponse("/admin/login", status_code=303, headers=_NO_STORE)
+
+
+# --- AI Evaluation API (admin only; app/evaluation/, README "AI Evaluation") ---------
+
+evaluation_store = EvaluationStore(db)
+_STORAGE_MISSING = "Evaluation storage isn't set up: run sql/eval_schema.sql in Supabase"
+_SELECTION_INVALID = "The selection is invalid: an unknown case ID or tag, or no cases selected"
+
+
+def _evaluation_error(exc: evaluation_runner.PreflightError) -> JSONResponse:
+    """A refused run as {detail}, by its status. Selection errors never echo the request."""
+    detail = _SELECTION_INVALID if isinstance(exc, evaluation_runner.SelectionRefused) else str(exc)
+    return JSONResponse(status_code=exc.status, content={"detail": detail})
+
+
+@app.post("/admin/api/evaluations", include_in_schema=False, dependencies=[Depends(require_seed_access)])
+async def start_evaluation(request: Request):
+    """Estimate a run (dry_run, 200) or start one in the background (202).
+
+    400 invalid body or selection, never echoed; 403 in production without
+    SEED_TOKEN; 409 a run active, the knowledge base missing expected documents,
+    or a daily budget exceeded; 503 storage missing, or DeepEval not on this server.
+    """
+    if settings.environment == "production" and not settings.seed_token:
+        return JSONResponse(status_code=403, content={"detail": "Set SEED_TOKEN to run evaluations in production"})
+    raw = await request.body()
+    try:
+        payload = EvaluationRunRequest.model_validate_json(raw) if raw.strip() else EvaluationRunRequest()
+    except (ValidationError, ValueError) as exc:
+        fields = sorted({str(e["loc"][0]) for e in exc.errors() if e.get("loc")}) if isinstance(exc, ValidationError) else []
+        detail = f"Invalid request: {', '.join(fields)}" if fields else "Invalid request body"
+        return JSONResponse(status_code=400, content={"detail": detail})
+
+    run_request = evaluation_runner.RunRequest(
+        case_ids=payload.case_ids, tags=payload.tags, limit=payload.limit, top_k=payload.top_k,
+        include_reason=payload.include_reason, note=payload.note,
+    )
+    try:
+        if payload.dry_run:
+            prepared = await evaluation_runner.preflight(
+                run_request, store=evaluation_store, rag=rag_service, settings=settings, trigger="admin",
+                require_library=False, check_active=False,
+            )
+            return prepared.describe()
+        prepared = await evaluation_manager.start(run_request, store=evaluation_store, rag=rag_service,
+                                                  settings=settings)
+    except evaluation_runner.PreflightError as exc:
+        return _evaluation_error(exc)
+    return JSONResponse(status_code=202, content={
+        "run_id": prepared.id,
+        "status": "running",
+        "case_count": len(prepared.cases),
+        "estimate": prepared.estimate.to_dict(),
+    })
+
+
+@app.get("/admin/api/evaluations", include_in_schema=False, dependencies=[Depends(require_admin_read)])
+async def list_evaluations(request: Request):
+    """Runs newest first (20 by default, at most 100), the active run and its progress,
+    the dataset summary, whether this server can start runs, and today's budget use."""
+    try:
+        limit = int(request.query_params.get("limit", "20"))
+    except ValueError:
+        limit = 20
+    limit = max(1, min(limit, 100))
+    if not evaluation_store.ready():
+        return JSONResponse(status_code=503, content={"detail": _STORAGE_MISSING})
+    now = utc_now()
+    runs = []
+    for run in evaluation_store.list_runs(limit):
+        runs.append({**run, "status": effective_status(run, now)})
+    active = evaluation_store.active_run(now)
+    try:
+        dataset = load_dataset().summary()
+    except DatasetError:
+        dataset = None
+    used = evaluation_store.requests_since(quota_day_start(now))
+    return {
+        "runs": runs,
+        "active_run_id": active["id"] if active else None,
+        "active_progress": (
+            {"done": evaluation_store.results_count(active["id"]), "total": len(active.get("case_ids") or [])}
+            if active else None
+        ),
+        "dataset": dataset,
+        "runs_enabled": deepeval_installed(),
+        "budget": budget_status(used, settings.eval_daily_budgets),
+        "defaults": {
+            "metrics": list(settings.eval_metric_labels),
+            "thresholds": settings.eval_thresholds(),
+            "include_reason": settings.eval_include_reason,
+            "chat_model": settings.openai_chat_model,
+            "judge_model": settings.eval_judge_model,
+        },
+    }
+
+
+@app.get("/admin/api/evaluations/{run_id}", include_in_schema=False, dependencies=[Depends(require_admin_read)])
+async def get_evaluation(run_id: str):
+    """A run with every stored result in selection order; 404 when unknown or malformed."""
+    try:
+        run_uuid = str(uuid.UUID(run_id))
+    except ValueError:
+        return JSONResponse(status_code=404, content={"detail": "Evaluation run not found"})
+    if not evaluation_store.ready():
+        return JSONResponse(status_code=503, content={"detail": _STORAGE_MISSING})
+    run = evaluation_store.get_run(run_uuid)
+    if run is None:
+        return JSONResponse(status_code=404, content={"detail": "Evaluation run not found"})
+    return {**run, "status": effective_status(run, utc_now())}
 
 
 @app.post("/admin/logout", include_in_schema=False)

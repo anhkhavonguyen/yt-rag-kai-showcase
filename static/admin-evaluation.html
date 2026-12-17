@@ -1,0 +1,1250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light">
+    <title>AI Evaluation</title>
+    <link rel="stylesheet" href="/static/theme.css">
+    <style>
+        body {
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .top-bar-nav a:not([class*="button"]) {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .top-bar-nav a[aria-current="page"] {
+            color: var(--accent);
+        }
+
+        .top-bar-nav .button-secondary {
+            min-height: 36px;
+            padding: 6px 12px;
+        }
+
+        /* Phone: the nav links show their icons only; the words stay their accessible names */
+        @media (max-width: 599px) {
+            .top-bar-inner {
+                gap: var(--space-2);
+            }
+
+            .nav-label {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                overflow: hidden;
+                clip: rect(0 0 0 0);
+                clip-path: inset(50%);
+                white-space: nowrap;
+            }
+        }
+
+        .admin-main {
+            flex: 1;
+            padding: var(--space-6) 0 var(--space-7);
+        }
+
+        .admin-container {
+            max-width: 1100px;
+        }
+
+        .page-header {
+            display: flex;
+            flex-direction: column;
+            gap: var(--space-1);
+            margin-bottom: var(--space-5);
+        }
+
+        .page-header h1 {
+            font-size: var(--text-h2);
+        }
+
+        .page-header p,
+        .muted {
+            color: var(--text-muted);
+        }
+
+        .eval-section {
+            margin-bottom: var(--space-6);
+        }
+
+        .eval-section > h2 {
+            font-size: 1.25rem;
+            margin-bottom: var(--space-3);
+        }
+
+        .section-intro {
+            color: var(--text-muted);
+            font-size: var(--text-sm);
+            margin: calc(-1 * var(--space-2)) 0 var(--space-3);
+        }
+
+        .panel {
+            padding: var(--space-5);
+        }
+
+        /* Messages */
+        .notice {
+            margin-bottom: var(--space-4);
+            padding: var(--space-3) var(--space-4);
+            border-left: 4px solid var(--accent);
+            background: var(--surface);
+            border-radius: var(--radius-sm);
+            box-shadow: var(--shadow-sm);
+            font-size: var(--text-sm);
+        }
+
+        .notice.error {
+            border-left-color: var(--danger);
+        }
+
+        .notice.success {
+            border-left-color: var(--success);
+        }
+
+        code {
+            font-family: var(--font-mono);
+            font-size: 0.92em;
+            padding: 1px 5px;
+            border-radius: 4px;
+            background: var(--surface-raised);
+        }
+
+        /* Run panel */
+        .run-form {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: var(--space-3);
+            align-items: end;
+        }
+
+        .run-form .form-group {
+            min-width: 0;
+        }
+
+        .field.compact {
+            width: auto;
+            max-width: 100%;
+            min-height: 36px;
+            padding: 6px 10px;
+            font-size: var(--text-sm);
+        }
+
+        .link-button.date {
+            white-space: nowrap;
+        }
+
+        .run-form .wide {
+            grid-column: span 2;
+        }
+
+        .check-field {
+            display: flex;
+            align-items: center;
+            gap: var(--space-2);
+            min-height: 44px;
+            font-size: var(--text-sm);
+        }
+
+        .run-actions {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: var(--space-3);
+            margin-top: var(--space-4);
+        }
+
+        .budget-line {
+            color: var(--text-muted);
+            font-size: var(--text-sm);
+        }
+
+        .progress-block {
+            margin-top: var(--space-4);
+            display: flex;
+            flex-direction: column;
+            gap: var(--space-1);
+            font-size: var(--text-sm);
+        }
+
+        progress {
+            width: 100%;
+            height: 10px;
+            accent-color: var(--accent);
+        }
+
+        /* Summary: the overall figure and one tile per metric */
+        .summary-head {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: flex-end;
+            gap: var(--space-5);
+            margin-bottom: var(--space-4);
+        }
+
+        .hero-label {
+            color: var(--text-muted);
+            font-size: var(--text-sm);
+            font-weight: 600;
+        }
+
+        .hero-figure {
+            font-size: 3.5rem;
+            font-weight: 600;
+            line-height: 1;
+        }
+
+        .counts {
+            display: flex;
+            flex-wrap: wrap;
+            gap: var(--space-2) var(--space-4);
+            font-size: var(--text-sm);
+        }
+
+        .counts strong {
+            font-weight: 600;
+        }
+
+        .tiles {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: var(--space-3);
+        }
+
+        .tile {
+            padding: var(--space-4);
+            display: flex;
+            flex-direction: column;
+            gap: var(--space-1);
+        }
+
+        .tile-label {
+            color: var(--text-muted);
+            font-size: var(--text-sm);
+            font-weight: 600;
+        }
+
+        .tile-value {
+            font-size: 2rem;
+            font-weight: 600;
+            line-height: 1.1;
+        }
+
+        .tile-meta {
+            font-size: var(--text-sm);
+            color: var(--text-muted);
+        }
+
+        .status {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-size: var(--text-sm);
+            font-weight: 600;
+        }
+
+        .status-pass { color: var(--success); }
+        .status-fail { color: var(--danger); }
+        .status-muted { color: var(--text-muted); }
+
+        .delta-up { color: var(--success); }
+        .delta-down { color: var(--danger); }
+
+        .warnings {
+            margin-top: var(--space-3);
+            padding-left: var(--space-5);
+            font-size: var(--text-sm);
+        }
+
+        .run-meta {
+            margin-top: var(--space-3);
+            font-size: var(--text-sm);
+            color: var(--text-muted);
+        }
+
+        /* Comparison */
+        .compare-controls {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: var(--space-3);
+            margin-bottom: var(--space-3);
+        }
+
+        .compare-controls select {
+            max-width: 100%;
+        }
+
+        .compare-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            gap: var(--space-4);
+            font-size: var(--text-sm);
+        }
+
+        .compare-grid h3 {
+            font-size: var(--text-base);
+            margin-bottom: var(--space-2);
+        }
+
+        .compare-grid ul {
+            padding-left: var(--space-5);
+        }
+
+        /* Tables */
+        .table-wrap {
+            overflow-x: auto;
+            border: 1px solid var(--border);
+            border-radius: var(--radius-md);
+            background: var(--surface);
+        }
+
+        table.data {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: var(--text-sm);
+        }
+
+        table.data th,
+        table.data td {
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--border);
+            text-align: left;
+            vertical-align: top;
+        }
+
+        table.data th {
+            color: var(--text-muted);
+            font-weight: 600;
+            white-space: nowrap;
+            background: var(--surface-raised);
+        }
+
+        table.data tr:last-child td {
+            border-bottom: none;
+        }
+
+        table.data td.num {
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        table.data tr.selected td {
+            background: var(--surface-raised);
+        }
+
+        table.data tbody tr.clickable {
+            cursor: pointer;
+        }
+
+        .link-button {
+            padding: 0;
+            border: none;
+            background: none;
+            color: var(--accent);
+            font: inherit;
+            font-weight: 600;
+            text-align: left;
+            text-decoration: underline;
+            cursor: pointer;
+        }
+
+        .filters {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: var(--space-3);
+            margin-bottom: var(--space-3);
+            font-size: var(--text-sm);
+        }
+
+        /* Case detail */
+        .detail {
+            display: flex;
+            flex-direction: column;
+            gap: var(--space-3);
+            padding: var(--space-2) 0;
+            /* Inside the sideways-scrolling table, stay at the visible width so text wraps on phones */
+            position: sticky;
+            left: 10px;
+            max-width: min(100%, calc(100vw - 2 * var(--gutter) - 24px));
+        }
+
+        .detail h4 {
+            font-size: var(--text-sm);
+            margin-bottom: var(--space-1);
+        }
+
+        .side-by-side {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: var(--space-3);
+        }
+
+        @media (max-width: 719px) {
+            .side-by-side {
+                grid-template-columns: 1fr;
+            }
+
+            .run-form .wide {
+                grid-column: auto;
+            }
+        }
+
+        .text-block {
+            padding: var(--space-3);
+            border-radius: var(--radius-sm);
+            background: var(--surface-raised);
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+
+        .passage {
+            padding: var(--space-2) var(--space-3);
+            border-left: 3px solid var(--border);
+            background: var(--surface-raised);
+            border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+            overflow-wrap: anywhere;
+        }
+
+        .passage.expected {
+            border-left-color: var(--accent);
+        }
+
+        .passage-head {
+            display: flex;
+            flex-wrap: wrap;
+            gap: var(--space-2);
+            font-weight: 600;
+            margin-bottom: 2px;
+        }
+
+        .passages {
+            display: flex;
+            flex-direction: column;
+            gap: var(--space-2);
+        }
+
+        .empty {
+            padding: var(--space-5);
+            color: var(--text-muted);
+            text-align: center;
+        }
+
+        dialog {
+            width: min(520px, calc(100vw - 32px));
+            padding: var(--space-5);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            background: var(--surface);
+            color: var(--text);
+            box-shadow: var(--shadow-raised);
+        }
+
+        dialog::backdrop {
+            background: rgba(22, 32, 27, 0.45);
+        }
+
+        dialog h2 {
+            font-size: 1.25rem;
+            margin-bottom: var(--space-3);
+        }
+
+        dialog ul {
+            margin: var(--space-2) 0 var(--space-3);
+            padding-left: var(--space-5);
+            font-size: var(--text-sm);
+        }
+
+        .dialog-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: var(--space-2);
+            margin-top: var(--space-4);
+        }
+    </style>
+</head>
+<body>
+    <header class="top-bar">
+        <div class="top-bar-inner">
+            <span class="wordmark">Meet Kai</span>
+            <span class="badge">Admin</span>
+            <nav class="top-bar-nav" aria-label="Admin">
+                <a href="/admin">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5v14z"/><path d="M8 7h8M8 11h6"/></svg>
+                    <span class="nav-label">Knowledge base</span>
+                </a>
+                <a href="/admin/evaluation" aria-current="page">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg>
+                    <span class="nav-label">AI Evaluation</span>
+                </a>
+                <a href="/chat">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
+                    <span class="nav-label">Back to chat</span>
+                </a>
+                <button type="button" class="button-secondary" id="signOutBtn">Sign out</button>
+            </nav>
+        </div>
+    </header>
+
+    <main class="admin-main">
+        <div class="container admin-container">
+            <div class="page-header">
+                <h1>AI Evaluation</h1>
+                <p>Answer quality judged by a model: is each answer backed by its passages, and did retrieval find what it needs? Compare runs to see whether a change helped.</p>
+            </div>
+
+            <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+            <!-- 1. Run panel -->
+            <section class="eval-section" id="runSection" aria-labelledby="runHeading">
+                <h2 id="runHeading">Run an evaluation</h2>
+                <div class="card panel">
+                    <div id="runsOff" hidden>
+                        <p>Runs are off on this server; run <code>python -m app.evaluation</code> locally. Its results appear here.</p>
+                    </div>
+                    <form id="runForm" novalidate>
+                        <div class="run-form">
+                            <div class="form-group">
+                                <label class="field-label" for="scope">Cases</label>
+                                <select id="scope" class="field"></select>
+                            </div>
+                            <div class="form-group">
+                                <label class="field-label" for="limit">Limit (optional)</label>
+                                <input type="number" id="limit" class="field" min="1" max="100" inputmode="numeric" placeholder="All">
+                            </div>
+                            <div class="form-group">
+                                <label class="field-label" for="topK">top_k (optional)</label>
+                                <input type="number" id="topK" class="field" min="1" max="20" inputmode="numeric" placeholder="6">
+                            </div>
+                            <div class="form-group wide">
+                                <label class="field-label" for="note">Note (optional)</label>
+                                <input type="text" id="note" class="field" maxlength="200" placeholder="e.g. new prompt, top_k 3">
+                            </div>
+                            <label class="check-field">
+                                <input type="checkbox" id="reasons">
+                                <span>Generate reasons <span class="muted">(1 more judge request per metric)</span></span>
+                            </label>
+                        </div>
+                        <div class="run-actions">
+                            <button type="submit" class="button-primary" id="runButton">Run evaluation</button>
+                            <span class="budget-line" id="budgetLine"></span>
+                        </div>
+                    </form>
+                    <div class="progress-block" id="progressBlock" hidden>
+                        <progress id="progressBar" max="1" value="0" aria-labelledby="progressText"></progress>
+                        <span id="progressText"></span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 2. Summary -->
+            <section class="eval-section" aria-labelledby="summaryHeading">
+                <h2 id="summaryHeading">Latest run</h2>
+                <div id="summary"><div class="card empty">Loading runs…</div></div>
+            </section>
+
+            <!-- 3. Comparison -->
+            <section class="eval-section" id="comparisonSection" aria-labelledby="comparisonHeading" hidden>
+                <h2 id="comparisonHeading">Compared with a baseline</h2>
+                <div class="card panel">
+                    <div class="compare-controls">
+                        <label class="field-label" for="baseline">Baseline run</label>
+                        <select id="baseline" class="field compact"></select>
+                    </div>
+                    <div id="comparison"></div>
+                </div>
+            </section>
+
+            <!-- 4. History -->
+            <section class="eval-section" aria-labelledby="historyHeading">
+                <h2 id="historyHeading">History</h2>
+                <p class="section-intro">Newest first. Choose a run to show it above.</p>
+                <div id="history"></div>
+            </section>
+
+            <!-- 5. Cases -->
+            <section class="eval-section" id="casesSection" aria-labelledby="casesHeading" hidden>
+                <h2 id="casesHeading">Cases</h2>
+                <div class="filters">
+                    <label for="caseFilter">Show</label>
+                    <select id="caseFilter" class="field compact">
+                        <option value="all">All cases</option>
+                        <option value="failed">Failed</option>
+                        <option value="not_evaluated">Not evaluated</option>
+                        <option value="changed">Changed versus baseline</option>
+                    </select>
+                    <span id="caseCount" class="muted"></span>
+                </div>
+                <div id="cases"></div>
+            </section>
+        </div>
+    </main>
+
+    <dialog id="confirmDialog" aria-labelledby="confirmTitle">
+        <h2 id="confirmTitle">Start this run?</h2>
+        <div id="confirmBody"></div>
+        <div class="dialog-actions">
+            <button type="button" class="button-secondary" id="confirmCancel">Cancel</button>
+            <button type="button" class="button-primary" id="confirmStart">Start run</button>
+        </div>
+    </dialog>
+
+    <script>
+        'use strict';
+        // Everything from the server is shown with textContent and createElement only, never
+        // parsed as HTML: questions, answers, passages, reasons and notes are untrusted text.
+
+        const METRIC_NAMES = {
+            faithfulness: 'Faithfulness',
+            contextual_recall: 'Contextual recall',
+            answer_relevancy: 'Answer relevancy',
+            contextual_precision: 'Contextual precision',
+        };
+        const METRIC_ORDER = Object.keys(METRIC_NAMES);
+        const POLL_MS = 10000;
+        const FINISHED = ['completed', 'partial'];
+
+        const state = {
+            list: null,
+            selectedId: null,
+            baselineId: null,
+            baselineChosen: false,
+            details: {},
+            lastProgress: null,
+            pollTimer: null,
+            pending: null,
+            filter: 'all',
+            expanded: new Set(),
+        };
+
+        const $ = (id) => document.getElementById(id);
+
+        function el(tag, attrs, children) {
+            const node = document.createElement(tag);
+            for (const [key, value] of Object.entries(attrs || {})) {
+                if (value === null || value === undefined || value === false) continue;
+                if (key === 'class') node.className = value;
+                else if (key === 'text') node.textContent = value;
+                else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+                else node.setAttribute(key, value === true ? '' : value);
+            }
+            for (const child of [].concat(children || [])) {
+                if (child === null || child === undefined || child === false) continue;
+                node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+            }
+            return node;
+        }
+
+        function clear(node) {
+            while (node.firstChild) node.removeChild(node.firstChild);
+            return node;
+        }
+
+        function notice(message, kind) {
+            const box = $('notice');
+            box.className = 'notice' + (kind ? ' ' + kind : '');
+            box.textContent = message;
+            box.hidden = !message;
+        }
+
+        async function api(path, options) {
+            let response;
+            try {
+                response = await fetch(path, Object.assign({ credentials: 'same-origin' }, options || {}));
+            } catch (error) {
+                return { status: 0, body: { detail: "Can't reach the server. Please try again." } };
+            }
+            if (response.status === 401) {
+                location.replace('/admin/login');
+                return { status: 401, body: {} };
+            }
+            let body = {};
+            try { body = await response.json(); } catch (error) { body = {}; }
+            return { status: response.status, body };
+        }
+
+        // --- Formatting -------------------------------------------------------------------
+
+        const score = (value) => (typeof value === 'number' ? value.toFixed(2) : '—');
+        const metricName = (label) => METRIC_NAMES[label] || label;
+
+        function signed(value) {
+            if (typeof value !== 'number') return '—';
+            const rounded = Math.round(value * 100) / 100;
+            return (rounded > 0 ? '+' : rounded < 0 ? '−' : '±') + Math.abs(rounded).toFixed(2);
+        }
+
+        function when(iso) {
+            if (!iso) return '—';
+            const date = new Date(iso);
+            return isNaN(date) ? iso : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+        }
+
+        function statusMark(kind, label) {
+            const icons = { pass: '✓', fail: '✕', muted: '–', error: '!' };
+            const css = kind === 'pass' ? 'status-pass' : kind === 'muted' ? 'status-muted' : 'status-fail';
+            return el('span', { class: 'status ' + css }, [el('span', { 'aria-hidden': 'true', text: icons[kind] }), label]);
+        }
+
+        function caseState(result) {
+            if (result.status === 'evaluated') return result.passed ? statusMark('pass', 'Pass') : statusMark('fail', 'Fail');
+            if (result.status === 'error') return statusMark('error', 'Error');
+            return statusMark('muted', 'Not evaluated');
+        }
+
+        function runStatus(run) {
+            const labels = { running: 'Running', completed: 'Completed', partial: 'Partial', failed: 'Failed', interrupted: 'Interrupted' };
+            const kind = run.status === 'completed' ? 'pass' : run.status === 'running' || run.status === 'partial' ? 'muted' : 'fail';
+            return statusMark(kind, labels[run.status] || run.status);
+        }
+
+        function runMetrics(run) {
+            const fromConfig = (run.config && run.config.metrics) || [];
+            const fromSummary = Object.keys((run.summary && run.summary.metrics) || {});
+            return METRIC_ORDER.filter((label) => fromConfig.includes(label) || fromSummary.includes(label));
+        }
+
+        function totalRequests(run) {
+            return Object.values(run.requests || {}).reduce((sum, n) => sum + (typeof n === 'number' ? n : 0), 0);
+        }
+
+        function runLabel(run) {
+            return when(run.started_at) + (run.note ? ' — ' + run.note : '') + ' (' + run.status + ')';
+        }
+
+        // --- Loading ------------------------------------------------------------------------
+
+        async function loadList() {
+            const { status, body } = await api('/admin/api/evaluations?limit=50');
+            if (status === 503) {
+                state.list = null;
+                renderUnavailable(body.detail || 'Evaluation storage is unavailable.');
+                return;
+            }
+            if (status !== 200) {
+                notice(body.detail || "Can't load the runs right now.", 'error');
+                return;
+            }
+            state.list = body;
+            const runs = body.runs || [];
+            if (!state.selectedId || !runs.some((run) => run.id === state.selectedId)) {
+                state.selectedId = runs.length ? runs[0].id : null;
+            }
+            renderRunPanel();
+            renderHistory();
+            await showSelected();
+            schedulePoll();
+        }
+
+        async function loadDetail(id, force) {
+            if (!id) return null;
+            if (!force && state.details[id]) return state.details[id];
+            const { status, body } = await api('/admin/api/evaluations/' + encodeURIComponent(id));
+            if (status !== 200) return null;
+            state.details[id] = body;
+            return body;
+        }
+
+        function schedulePoll() {
+            clearTimeout(state.pollTimer);
+            state.pollTimer = null;
+            const list = state.list;
+            if (!list || !list.active_run_id) {
+                state.lastProgress = null;
+                return;
+            }
+            state.pollTimer = setTimeout(async () => {
+                const before = state.lastProgress;
+                const { status, body } = await api('/admin/api/evaluations?limit=50');
+                if (status !== 200) { schedulePoll(); return; }
+                state.list = body;
+                const done = body.active_progress ? body.active_progress.done : null;
+                const finished = !body.active_run_id;
+                renderRunPanel();
+                renderHistory();
+                if (finished || done !== before) {
+                    if (state.selectedId) delete state.details[state.selectedId];
+                    await showSelected();
+                }
+                schedulePoll();
+            }, POLL_MS);
+        }
+
+        // --- Run panel ------------------------------------------------------------------------
+
+        function renderRunPanel() {
+            const list = state.list;
+            const enabled = !!(list && list.runs_enabled);
+            $('runsOff').hidden = enabled;
+            $('runForm').hidden = !enabled;
+
+            const scope = $('scope');
+            if (!scope.options.length && list && list.dataset) {
+                const tags = list.dataset.tags || [];
+                if (tags.includes('smoke')) scope.append(el('option', { value: 'tag:smoke', text: 'Smoke subset' }));
+                scope.append(el('option', { value: 'all', text: 'All ' + list.dataset.case_count + ' cases' }));
+                for (const tag of tags.filter((t) => t !== 'smoke')) scope.append(el('option', { value: 'tag:' + tag, text: 'Tag: ' + tag }));
+            }
+            if (list && list.defaults && !state.reasonsSet) {
+                $('reasons').checked = !!list.defaults.include_reason;
+                state.reasonsSet = true;
+            }
+
+            const budget = (list && list.budget) || {};
+            const parts = Object.entries(budget).map(([model, b]) => model + ' ' + b.used + ' / ' + b.limit);
+            $('budgetLine').textContent = parts.length ? "Today's requests: " + parts.join(' · ') : '';
+
+            const active = !!(list && list.active_run_id);
+            $('runButton').disabled = active || !enabled;
+            const block = $('progressBlock');
+            block.hidden = !active;
+            if (active) {
+                const progress = list.active_progress || { done: 0, total: 0 };
+                state.lastProgress = progress.done;
+                $('progressBar').max = Math.max(progress.total, 1);
+                $('progressBar').value = progress.done;
+                $('progressText').textContent = 'Running: ' + progress.done + ' of ' + progress.total
+                    + ' cases. Keep this page open; on the free plan it keeps the service awake.';
+            }
+        }
+
+        function readForm() {
+            const body = {};
+            const scope = $('scope').value;
+            if (scope.startsWith('tag:')) body.tags = [scope.slice(4)];
+            const limit = $('limit').value.trim();
+            const topK = $('topK').value.trim();
+            if (limit) body.limit = Number(limit);
+            if (topK) body.top_k = Number(topK);
+            body.include_reason = $('reasons').checked;
+            const note = $('note').value.trim();
+            if (note) body.note = note;
+            return body;
+        }
+
+        async function requestRun(body) {
+            notice('');
+            const { status, body: answer } = await api('/admin/api/evaluations', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(Object.assign({}, body, { dry_run: true })),
+            });
+            if (status !== 200) {
+                notice(answer.detail || "Can't estimate this run right now.", 'error');
+                return;
+            }
+            state.pending = body;
+            showConfirm(answer);
+        }
+
+        function showConfirm(estimate) {
+            const body = clear($('confirmBody'));
+            const e = estimate.estimate;
+            body.append(el('p', { text: estimate.case_count + ' case(s): about ' + e.total
+                + ' Gemini requests, about ' + e.minutes + ' minutes.' }));
+            const items = el('ul');
+            for (const [model, count] of Object.entries(e.requests)) {
+                const budget = (estimate.budget || {})[model];
+                const left = budget ? ' (' + (budget.limit - budget.used - count) + ' of ' + budget.limit + ' left today after this run)' : ' (not budgeted)';
+                items.append(el('li', { text: count + ' on ' + model + left }));
+            }
+            body.append(items);
+            body.append(el('p', { class: 'muted', text: 'Keep this page open while the run goes on.' }));
+            $('confirmDialog').showModal();
+            $('confirmStart').focus();
+        }
+
+        async function startPending() {
+            const body = state.pending;
+            $('confirmDialog').close();
+            if (!body) return;
+            state.pending = null;
+            $('runButton').disabled = true;
+            const { status, body: answer } = await api('/admin/api/evaluations', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+            if (status !== 202) {
+                notice(answer.detail || "Can't start the run right now.", 'error');
+                $('runButton').disabled = false;
+                return;
+            }
+            notice('Run started: ' + answer.case_count + ' case(s).', 'success');
+            state.selectedId = answer.run_id;
+            state.baselineChosen = false;
+            await loadList();
+        }
+
+        // --- Summary and comparison ---------------------------------------------------------------
+
+        function defaultBaseline(run, runs) {
+            const older = runs.filter((other) => other.id !== run.id
+                && FINISHED.includes(other.status)
+                && other.dataset_version === run.dataset_version
+                && (other.started_at || '') < (run.started_at || ''));
+            return older.length ? older[0].id : null;
+        }
+
+        async function showSelected() {
+            const list = state.list;
+            const runs = (list && list.runs) || [];
+            const run = await loadDetail(state.selectedId, true);
+            if (!run) {
+                renderEmptySummary(runs.length ? "Can't load this run." : 'No runs yet. Start one above, or run python -m app.evaluation.');
+                $('comparisonSection').hidden = true;
+                $('casesSection').hidden = true;
+                return;
+            }
+            if (!state.baselineChosen) state.baselineId = defaultBaseline(run, runs);
+            const baseline = state.baselineId ? await loadDetail(state.baselineId) : null;
+            renderSummary(run, baseline);
+            renderComparison(run, baseline, runs);
+            renderCases(run, baseline);
+        }
+
+        function renderUnavailable(message) {
+            renderEmptySummary(message);
+            $('runForm').hidden = true;
+            clear($('history'));
+        }
+
+        function renderEmptySummary(message) {
+            $('summaryHeading').textContent = 'Latest run';
+            clear($('summary')).append(el('div', { class: 'card empty', text: message }));
+        }
+
+        function renderSummary(run, baseline) {
+            const latest = state.list && state.list.runs && state.list.runs[0] && state.list.runs[0].id === run.id;
+            $('summaryHeading').textContent = latest ? 'Latest run' : 'Run of ' + when(run.started_at);
+            const summary = run.summary || {};
+            const counts = summary.counts || {};
+            const metrics = summary.metrics || {};
+            const baseMetrics = (baseline && baseline.summary && baseline.summary.metrics) || {};
+            const container = clear($('summary'));
+
+            const head = el('div', { class: 'summary-head' }, [
+                el('div', {}, [
+                    el('div', { class: 'hero-label', text: 'Overall score' }),
+                    el('div', { class: 'hero-figure', text: score(summary.overall) }),
+                ]),
+                el('div', { class: 'counts' }, [
+                    el('span', {}, [el('strong', { text: String(counts.selected ?? (run.case_ids || []).length) }), ' selected']),
+                    el('span', {}, [el('strong', { text: String(counts.passed ?? 0) }), ' passed']),
+                    el('span', {}, [el('strong', { text: String(counts.failed ?? 0) }), ' failed']),
+                    el('span', {}, [el('strong', { text: String(counts.not_evaluated ?? 0) }), ' not evaluated']),
+                    runStatus(run),
+                ]),
+            ]);
+            container.append(head);
+
+            const tiles = el('div', { class: 'tiles' });
+            for (const label of runMetrics(run)) {
+                const data = metrics[label];
+                const threshold = (run.thresholds || {})[label];
+                const tile = el('div', { class: 'card tile' }, [
+                    el('div', { class: 'tile-label', text: metricName(label) }),
+                    el('div', { class: 'tile-value', text: data ? score(data.mean) : '—' }),
+                    el('div', { class: 'tile-meta', text: 'Threshold ' + score(threshold) + (data ? ' · ' + data.count + ' case(s)' : '') }),
+                    data ? (data.met ? statusMark('pass', 'Meets threshold') : statusMark('fail', 'Below threshold'))
+                         : statusMark('muted', 'Not scored yet'),
+                ]);
+                const before = baseMetrics[label];
+                if (data && before) {
+                    const delta = data.mean - before.mean;
+                    const css = delta > 0.005 ? 'delta-up' : delta < -0.005 ? 'delta-down' : 'muted';
+                    const arrow = delta > 0.005 ? '▲ ' : delta < -0.005 ? '▼ ' : '';
+                    tile.append(el('div', { class: 'tile-meta ' + css, text: arrow + signed(delta) + ' vs baseline' }));
+                }
+                tiles.append(tile);
+            }
+            container.append(tiles);
+
+            const warnings = el('ul', { class: 'warnings' });
+            const config = run.config || {};
+            if (summary.stop_reason) warnings.append(el('li', { text: summary.stop_reason }));
+            if (run.status === 'failed' && run.error) warnings.append(el('li', { text: 'The run failed (' + run.error + ').' }));
+            if (config.kb_matches_defaults === false) warnings.append(el('li', { text: "The knowledge base didn't match the default documents the dataset was written from." }));
+            if (config.judge_model && config.judge_model === config.chat_model) warnings.append(el('li', { text: 'The judge is the chat model: it graded its own answers.' }));
+            if (baseline && (baseline.config || {}).judge_model !== config.judge_model) warnings.append(el('li', { text: 'The baseline was judged by a different model.' }));
+            if (warnings.children.length) container.append(warnings);
+
+            container.append(el('p', { class: 'run-meta', text:
+                'Chat ' + (config.chat_model || '—') + ' · judge ' + (config.judge_model || '—')
+                + ' · top_k ' + (config.top_k ?? '—') + ' · prompt ' + (config.prompt_version || '—')
+                + ' · commit ' + (config.commit || '—') + ' · dataset ' + (run.dataset_version || '—')
+                + ' · started from ' + (run.trigger === 'cli' ? 'the CLI' : 'this page')
+                + ' · ' + totalRequests(run) + ' requests' }));
+        }
+
+        function renderComparison(run, baseline, runs) {
+            $('comparisonSection').hidden = false;
+            const select = clear($('baseline'));
+            select.append(el('option', { value: '', text: 'No baseline' }));
+            for (const other of runs) {
+                if (other.id === run.id) continue;
+                select.append(el('option', { value: other.id, text: runLabel(other), selected: other.id === state.baselineId }));
+            }
+            const body = clear($('comparison'));
+            if (!baseline) {
+                body.append(el('p', { class: 'muted', text: 'No earlier finished run with the same cases. Choose a baseline to compare.' }));
+                return;
+            }
+            const sameMetrics = JSON.stringify(runMetrics(run)) === JSON.stringify(runMetrics(baseline));
+            if (baseline.dataset_version !== run.dataset_version || !sameMetrics) {
+                body.append(el('p', { class: 'notice', text: 'Not like-for-like: the runs used different cases or metrics, so their scores may not be comparable.' }));
+            }
+
+            const now = run.summary || {};
+            const then = baseline.summary || {};
+            const deltas = el('ul');
+            if (typeof now.overall === 'number' && typeof then.overall === 'number') {
+                deltas.append(el('li', { text: 'Overall ' + score(then.overall) + ' → ' + score(now.overall) + ' (' + signed(now.overall - then.overall) + ')' }));
+            }
+            for (const label of METRIC_ORDER) {
+                const a = (then.metrics || {})[label];
+                const b = (now.metrics || {})[label];
+                if (a && b) deltas.append(el('li', { text: metricName(label) + ' ' + score(a.mean) + ' → ' + score(b.mean) + ' (' + signed(b.mean - a.mean) + ')' }));
+            }
+            if (!deltas.children.length) deltas.append(el('li', { text: 'No metric scored by both runs.' }));
+
+            const changes = el('ul');
+            const keys = new Set([...Object.keys(run.config || {}), ...Object.keys(baseline.config || {})]);
+            for (const key of [...keys].sort()) {
+                const a = JSON.stringify((baseline.config || {})[key]);
+                const b = JSON.stringify((run.config || {})[key]);
+                if (a !== b) changes.append(el('li', { text: key + ': ' + (a ?? '—') + ' → ' + (b ?? '—') }));
+            }
+            if (!changes.children.length) changes.append(el('li', { text: 'Same configuration.' }));
+
+            const before = Object.fromEntries((baseline.results || []).map((r) => [r.case_id, r]));
+            const newlyFailing = el('ul');
+            const newlyPassing = el('ul');
+            for (const result of run.results || []) {
+                const old = before[result.case_id];
+                if (!old) continue;
+                if (old.passed && !result.passed) newlyFailing.append(el('li', { text: result.case_id }));
+                if (!old.passed && result.passed) newlyPassing.append(el('li', { text: result.case_id }));
+            }
+            if (!newlyFailing.children.length) newlyFailing.append(el('li', { class: 'muted', text: 'None' }));
+            if (!newlyPassing.children.length) newlyPassing.append(el('li', { class: 'muted', text: 'None' }));
+
+            body.append(el('div', { class: 'compare-grid' }, [
+                el('div', {}, [el('h3', { text: 'Score changes' }), deltas]),
+                el('div', {}, [el('h3', { text: 'Configuration changes' }), changes]),
+                el('div', {}, [el('h3', { text: 'Newly failing' }), newlyFailing]),
+                el('div', {}, [el('h3', { text: 'Newly passing' }), newlyPassing]),
+            ]));
+        }
+
+        // --- History ---------------------------------------------------------------------------------
+
+        function renderHistory() {
+            const box = clear($('history'));
+            const runs = (state.list && state.list.runs) || [];
+            if (!runs.length) {
+                box.append(el('div', { class: 'card empty', text: 'No runs yet.' }));
+                return;
+            }
+            const labels = METRIC_ORDER.filter((label) => runs.some((run) => runMetrics(run).includes(label)));
+            const head = el('tr', {}, [
+                ...['Date', 'Started from', 'Note', 'Status', 'Dataset', 'Chat model', 'Judge model', 'Prompt', 'Commit', 'Overall']
+                    .map((name) => el('th', { scope: 'col', text: name })),
+                ...labels.map((label) => el('th', { scope: 'col', text: metricName(label) })),
+                el('th', { scope: 'col', text: 'Requests' }),
+                el('th', { scope: 'col', text: 'Passed' }),
+            ]);
+            const rows = runs.map((run) => {
+                const summary = run.summary || {};
+                const counts = summary.counts || {};
+                const config = run.config || {};
+                const select = () => { state.selectedId = run.id; state.baselineChosen = false; state.expanded.clear(); renderHistory(); showSelected(); };
+                return el('tr', { class: 'clickable' + (run.id === state.selectedId ? ' selected' : ''), onclick: select }, [
+                    el('td', {}, [el('button', { type: 'button', class: 'link-button date', 'aria-pressed': String(run.id === state.selectedId), text: when(run.started_at),
+                        onclick: (event) => { event.stopPropagation(); select(); } })]),
+                    el('td', { text: run.trigger === 'cli' ? 'CLI' : 'Dashboard' }),
+                    el('td', { text: run.note || '' }),
+                    el('td', {}, [runStatus(run)]),
+                    el('td', { class: 'num', text: run.dataset_version || '—' }),
+                    el('td', { text: config.chat_model || '—' }),
+                    el('td', { text: config.judge_model || '—' }),
+                    el('td', { class: 'num', text: config.prompt_version || '—' }),
+                    el('td', { class: 'num', text: config.commit || '—' }),
+                    el('td', { class: 'num', text: score(summary.overall) }),
+                    ...labels.map((label) => el('td', { class: 'num', text: summary.metrics && summary.metrics[label] ? score(summary.metrics[label].mean) : '—' })),
+                    el('td', { class: 'num', text: String(totalRequests(run)) }),
+                    el('td', { class: 'num', text: (counts.passed ?? '—') + ' / ' + (counts.selected ?? (run.case_ids || []).length) }),
+                ]);
+            });
+            box.append(el('div', { class: 'table-wrap' }, [el('table', { class: 'data' }, [
+                el('caption', { class: 'visually-hidden', text: 'Evaluation runs, newest first' }),
+                el('thead', {}, [head]),
+                el('tbody', {}, rows),
+            ])]));
+        }
+
+        // --- Cases ----------------------------------------------------------------------------------
+
+        function scoreCell(result, label, thresholds) {
+            const entry = (result.scores || {})[label];
+            if (entry && entry.applicable === false) return el('td', { class: 'num muted', text: 'n/a' });
+            if (!entry || typeof entry.score !== 'number') return el('td', { class: 'num muted', text: entry && entry.error ? 'error' : '—' });
+            const passed = entry.score >= (entry.threshold ?? thresholds[label]);
+            return el('td', { class: 'num' }, [
+                el('span', { class: 'status ' + (passed ? 'status-pass' : 'status-fail') }, [
+                    score(entry.score) + ' ',
+                    el('span', { 'aria-hidden': 'true', text: passed ? '✓' : '✕' }),
+                    el('span', { class: 'visually-hidden', text: passed ? ' meets threshold' : ' below threshold' }),
+                ]),
+            ]);
+        }
+
+        function renderCases(run, baseline) {
+            $('casesSection').hidden = false;
+            const box = clear($('cases'));
+            const labels = runMetrics(run);
+            const thresholds = run.thresholds || {};
+            const before = Object.fromEntries(((baseline && baseline.results) || []).map((r) => [r.case_id, r]));
+            const filters = {
+                all: () => true,
+                failed: (r) => r.status === 'evaluated' && !r.passed,
+                not_evaluated: (r) => r.status !== 'evaluated',
+                changed: (r) => before[r.case_id] && before[r.case_id].passed !== r.passed,
+            };
+            const results = (run.results || []).filter(filters[state.filter] || filters.all);
+            $('caseCount').textContent = results.length + ' of ' + (run.results || []).length + ' case(s)';
+            if (!results.length) {
+                box.append(el('div', { class: 'card empty', text: (run.results || []).length ? 'No cases match this filter.' : 'No results stored yet.' }));
+                return;
+            }
+            const head = el('tr', {}, [
+                el('th', { scope: 'col', text: 'Case' }),
+                el('th', { scope: 'col', text: 'Tags' }),
+                ...labels.map((label) => el('th', { scope: 'col', text: metricName(label) })),
+                el('th', { scope: 'col', text: 'Result' }),
+                el('th', { scope: 'col', text: 'Details' }),
+            ]);
+            const body = el('tbody');
+            for (const result of results) {
+                const open = state.expanded.has(result.case_id);
+                const detailId = 'detail-' + result.case_id;
+                const toggle = el('button', { type: 'button', class: 'link-button', 'aria-expanded': String(open), 'aria-controls': detailId,
+                    text: open ? 'Hide' : 'Show',
+                    onclick: () => {
+                        if (state.expanded.has(result.case_id)) state.expanded.delete(result.case_id);
+                        else state.expanded.add(result.case_id);
+                        renderCases(run, baseline);
+                    } });
+                body.append(el('tr', {}, [
+                    el('td', { text: result.case_id }),
+                    el('td', { text: (result.tags || []).join(', ') }),
+                    ...labels.map((label) => scoreCell(result, label, thresholds)),
+                    el('td', {}, [caseState(result)]),
+                    el('td', {}, [toggle]),
+                ]));
+                if (open) {
+                    body.append(el('tr', { id: detailId }, [el('td', { colspan: String(labels.length + 4) }, [caseDetail(run, result)])]));
+                }
+            }
+            box.append(el('div', { class: 'table-wrap' }, [el('table', { class: 'data' }, [
+                el('caption', { class: 'visually-hidden', text: 'Case results of the selected run' }),
+                el('thead', {}, [head]),
+                body,
+            ])]));
+        }
+
+        function caseDetail(run, result) {
+            const expectedDocs = result.expected_documents || [];
+            const passages = result.passages || [];
+            const docOf = (chunkId) => String(chunkId || '').split('#')[0];
+            const retrieved = new Set(passages.map((p) => docOf(p.chunk_id)));
+            const detail = el('div', { class: 'detail' });
+
+            detail.append(el('div', {}, [el('h4', { text: 'Question' }), el('div', { class: 'text-block', text: result.question })]));
+            detail.append(el('div', { class: 'side-by-side' }, [
+                el('div', {}, [el('h4', { text: 'Expected answer' }), el('div', { class: 'text-block', text: result.expected_answer })]),
+                el('div', {}, [el('h4', { text: 'Generated answer' + (result.answer_mode && result.answer_mode !== 'generated' ? ' (' + result.answer_mode + ')' : '') }),
+                    el('div', { class: 'text-block', text: result.answer || '—' })]),
+            ]));
+            if (result.reason) detail.append(el('p', { class: 'muted', text: result.reason }));
+
+            const reasons = Object.entries(result.scores || {}).filter(([, entry]) => entry && entry.reason);
+            if (reasons.length) {
+                detail.append(el('div', {}, [el('h4', { text: 'Reasons' }), el('ul', {},
+                    reasons.map(([label, entry]) => el('li', { text: metricName(label) + ': ' + entry.reason })))]));
+            } else if (result.status === 'evaluated' && state.list && state.list.runs_enabled) {
+                detail.append(el('div', {}, [
+                    el('button', { type: 'button', class: 'button-secondary', text: 'Explain with reasons',
+                        onclick: () => requestRun({ case_ids: [result.case_id], include_reason: true, note: 'explain ' + result.case_id }) }),
+                    el('span', { class: 'muted', text: ' Re-runs this case alone with reasons, after a confirmation.' }),
+                ]));
+            }
+
+            if (expectedDocs.length) {
+                detail.append(el('div', {}, [el('h4', { text: 'Expected documents' }), el('ul', {},
+                    expectedDocs.map((doc) => el('li', {}, [doc + ' ', retrieved.has(doc) ? statusMark('pass', 'retrieved') : statusMark('fail', 'not retrieved')])))]));
+            }
+
+            detail.append(el('div', {}, [
+                el('h4', { text: 'Passages given to the model' }),
+                passages.length
+                    ? el('div', { class: 'passages' }, passages.map((p) => {
+                        const expected = expectedDocs.includes(docOf(p.chunk_id));
+                        return el('div', { class: 'passage' + (expected ? ' expected' : '') }, [
+                            el('div', { class: 'passage-head' }, [
+                                el('span', { text: p.chunk_id }),
+                                el('span', { class: 'muted', text: 'similarity ' + score(p.similarity) }),
+                                expected ? el('span', { class: 'muted', text: '· from an expected document' }) : null,
+                            ]),
+                            el('div', { text: p.text }),
+                        ]);
+                    }))
+                    : el('p', { class: 'muted', text: 'None.' }),
+            ]));
+
+            detail.append(el('p', { class: 'muted', text: 'Pipeline ' + (result.latency_ms ?? '—') + ' ms · judge ' + (result.judge_ms ?? '—') + ' ms' }));
+            return detail;
+        }
+
+        // --- Wiring ---------------------------------------------------------------------------------
+
+        $('runForm').addEventListener('submit', (event) => {
+            event.preventDefault();
+            requestRun(readForm());
+        });
+        $('confirmStart').addEventListener('click', startPending);
+        $('confirmCancel').addEventListener('click', () => { state.pending = null; $('confirmDialog').close(); });
+        $('confirmDialog').addEventListener('cancel', () => { state.pending = null; });
+        $('baseline').addEventListener('change', (event) => {
+            state.baselineId = event.target.value || null;
+            state.baselineChosen = true;
+            showSelected();
+        });
+        $('caseFilter').addEventListener('change', (event) => {
+            state.filter = event.target.value;
+            const run = state.details[state.selectedId];
+            if (run) renderCases(run, state.baselineId ? state.details[state.baselineId] : null);
+        });
+        $('signOutBtn').addEventListener('click', async () => {
+            $('signOutBtn').disabled = true;
+            try {
+                const response = await fetch('/admin/logout', { method: 'POST' });
+                if (response.ok) { location.replace('/admin/login'); return; }
+                notice("Can't sign out right now. Please try again.", 'error');
+            } catch (error) {
+                notice("Can't reach the server. Please try again.", 'error');
+            }
+            $('signOutBtn').disabled = false;
+        });
+
+        loadList();
+    </script>
+</body>
+</html>

@@ -6,7 +6,7 @@ Request models for the RAG API endpoints.
 """
 
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DocumentChunk(BaseModel):
@@ -33,3 +33,19 @@ class AnswerRequest(BaseModel):
         le=20, 
         description="Number of chunks to retrieve for context"
     )
+
+
+class EvaluationRunRequest(BaseModel):
+    """Body of POST /admin/api/evaluations: what to evaluate, or a dry-run estimate.
+
+    Unknown fields are refused. Validation errors answer 400 without echoing input.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    case_ids: Optional[List[str]] = Field(None, max_length=100, description="Evaluate only these case IDs")
+    tags: Optional[List[str]] = Field(None, max_length=20, description="Evaluate only cases with these tags")
+    limit: Optional[int] = Field(None, ge=1, le=100, description="Keep only the first N selected cases")
+    top_k: Optional[int] = Field(None, ge=1, le=20, description="Chunks to retrieve; default 6")
+    include_reason: Optional[bool] = Field(None, description="Ask the judge to explain each score")
+    note: Optional[str] = Field(None, max_length=200, description="Free text stored with the run")
+    dry_run: bool = Field(False, description="Only estimate the run; start nothing")
