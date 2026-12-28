@@ -178,6 +178,17 @@ The admin **AI Evaluation** page (`/admin/evaluation`) scores answers with model
 - **Supabase.** Two small tables; a full run adds under 200 KB.
 - **Datadog.** If tracing is on, each evaluated case is one `evaluation_case` trace with about 5 LLM spans (4 judge requests and 1 chat request), so a full run is about 155 of the free plan's 40K a month. Filter with `source:evaluation` to see only evaluation traces.
 
+### AI Experiment Lab
+
+The admin **AI Experiment Lab** page (`/admin/experiments`) compares pipeline configurations on the same evaluation cases. The [README](README.md) section "AI Experiment Lab" explains how. It needs one more script:
+
+1. Run [`sql/eval_schema.sql`](sql/eval_schema.sql) first, if you haven't.
+2. In Supabase **SQL Editor**, paste all of [`sql/experiment_schema.sql`](sql/experiment_schema.sql) and run it once. It creates the `experiments` table and adds four empty columns to `eval_runs` and `eval_results`. Stored runs are kept, and running it again is harmless.
+
+The order of deploying and running the script doesn't matter. Until the script is run, chat, seeding and AI Evaluation work as before, and only the lab says which script to run.
+
+Cost estimates use list prices from `EVAL_MODEL_PRICES`, in USD per million tokens. The free tier charges nothing; the prices only show what the same requests would cost on a paid plan.
+
 ### If the image doesn't include DeepEval
 
 DeepEval, the evaluation library, goes into the Render image only if it fits the free instance's 512 MB. If it was left out, the page still shows every stored run, the scores, the history and the comparisons, and the **Run** controls are replaced by a note with the CLI command. Starting a run from the API then answers `503`. Run evaluations from your machine instead; they're stored in the same Supabase tables.

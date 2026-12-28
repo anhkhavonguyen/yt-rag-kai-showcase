@@ -343,7 +343,8 @@ class FakeEvaluationStore:
     def list_runs(self, limit=20):
         self.calls.append("list_runs")
         limit = max(1, min(limit, 100))
-        return sorted(self.runs.values(), key=lambda r: r["started_at"], reverse=True)[:limit]
+        ordinary = [run for run in self.runs.values() if not run.get("experiment_id")]
+        return sorted(ordinary, key=lambda r: r["started_at"], reverse=True)[:limit]
 
     def get_run(self, run_id):
         self.calls.append("get_run")
@@ -353,9 +354,77 @@ class FakeEvaluationStore:
         return {**run, "results": sorted(self.results[str(run_id)], key=lambda r: r["position"])}
 
 
+class FakeExperimentStore:
+    """In-memory stand-in for app.experiments.store.ExperimentStore.
+
+    Reads runs and results from the FakeEvaluationStore it is given, as the real
+    one reads the evaluation tables.
+    """
+
+    def __init__(self, evaluations):
+        self.evaluations = evaluations
+        self.is_ready = True
+        self.experiments: dict[str, dict] = {}
+
+    def ready(self):
+        return self.is_ready
+
+    def create(self, experiment):
+        from datetime import datetime, timezone
+        row = {"number": len(self.experiments) + 1, "hypothesis": None, "status": "draft", "controlled": None,
+               "conclusion": None, "created_at": datetime.now(timezone.utc).isoformat(), "started_at": None,
+               "completed_at": None, "archived_at": None, **experiment}
+        self.experiments[row["id"]] = row
+        return dict(row)
+
+    def list(self):
+        return [dict(row) for row in sorted(self.experiments.values(), key=lambda r: -r["number"])]
+
+    def get(self, experiment_id):
+        row = self.experiments.get(experiment_id)
+        return dict(row) if row else None
+
+    def get_by_number(self, number):
+        return next((dict(row) for row in self.experiments.values() if row["number"] == number), None)
+
+    def update(self, experiment_id, values):
+        self.experiments[experiment_id].update(values)
+
+    def update_draft(self, experiment_id, values):
+        if self.experiments[experiment_id]["status"] != "draft":
+            return False
+        self.update(experiment_id, values)
+        return True
+
+    def delete_draft(self, experiment_id):
+        if self.experiments[experiment_id]["status"] != "draft":
+            return False
+        del self.experiments[experiment_id]
+        return True
+
+    def runs(self, experiment_id):
+        # In the order they were created: runs made within one clock tick share a start time.
+        return [dict(run) for run in self.evaluations.runs.values() if run.get("experiment_id") == experiment_id]
+
+    def results(self, run_ids):
+        from app.experiments.store import _slim
+        texts = {"answer", "question", "expected_answer"}
+        return [_slim({k: v for k, v in row.items() if k not in texts})
+                for run_id in run_ids for row in self.evaluations.results.get(run_id, [])]
+
+    def case_results(self, run_ids, case_id):
+        return [dict(row) for run_id in run_ids for row in self.evaluations.results.get(run_id, [])
+                if row["case_id"] == case_id]
+
+
 @pytest.fixture
 def fake_store():
     return FakeEvaluationStore()
+
+
+@pytest.fixture
+def fake_experiments(fake_store):
+    return FakeExperimentStore(fake_store)
 
 
 @pytest.fixture

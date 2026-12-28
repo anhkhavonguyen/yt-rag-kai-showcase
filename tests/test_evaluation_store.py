@@ -27,9 +27,11 @@ class Query:
         self.client, self.table = client, table
         self.op, self.payload, self.filters = None, None, []
         self.order_by, self.limit_n, self.count, self.head = None, None, None, False
+        self.columns, self.window = "", None
 
     def select(self, columns, count=None, head=False):
         self.op, self.count, self.head = "select", count, head
+        self.columns = columns
         return self
 
     def insert(self, row):
@@ -42,6 +44,23 @@ class Query:
 
     def eq(self, column, value):
         self.filters.append((column, "eq", value))
+        return self
+
+    def is_(self, column, value):
+        assert value == "null"
+        self.filters.append((column, "eq", None))
+        return self
+
+    def in_(self, column, values):
+        self.filters.append((column, "in", list(values)))
+        return self
+
+    def delete(self):
+        self.op = "delete"
+        return self
+
+    def range(self, start, end):
+        self.window = (start, end)
         return self
 
     def lt(self, column, value):
@@ -65,6 +84,8 @@ class Query:
             have = row.get(column)
             if op == "eq" and have != value:
                 return False
+            if op == "in" and have not in value:
+                return False
             if op == "lt" and not (have is not None and have < value):
                 return False
             if op == "gte" and not (have is not None and have >= value):
@@ -74,8 +95,16 @@ class Query:
     def execute(self):
         if self.table in self.client.failing:
             raise RuntimeError("relation does not exist")
+        named = set(self.columns.split(",")) if self.op == "select" else set(self.payload or {})
+        if named & self.client.missing_columns:
+            raise RuntimeError("column does not exist")
         self.client.log.append((self.table, self.op))
+        self.client.filters.append((self.table, self.op, [column for column, _, _ in self.filters]))
         rows = self.client.tables.setdefault(self.table, [])
+        if self.op == "delete":
+            matched = [row for row in rows if self._matches(row)]
+            self.client.tables[self.table] = [row for row in rows if not self._matches(row)]
+            return Result(matched)
         if self.op == "insert":
             rows.append(dict(self.payload))
             return Result([self.payload])
@@ -89,6 +118,10 @@ class Query:
             matched.sort(key=lambda row: row.get(column), reverse=desc)
         if self.limit_n is not None:
             matched = matched[:self.limit_n]
+        if self.window is not None:
+            start, end = self.window
+            assert end - start < 1000, "PostgREST returns at most 1000 rows per read"
+            matched = matched[start:end + 1]
         self.client.limits.append(self.limit_n)
         if self.head:
             return Result([], count=len(matched))
@@ -101,6 +134,8 @@ class FakeSupabase:
         self.log: list[tuple[str, str]] = []
         self.limits: list = []
         self.failing: set[str] = set()
+        self.missing_columns: set[str] = set()
+        self.filters: list[tuple] = []
 
     def table(self, name):
         return Query(self, name)
@@ -250,3 +285,51 @@ def test_effective_status_reports_stale_running_runs_as_interrupted():
     assert effective_status(run_row("r", heartbeat=NOW - timedelta(minutes=9)), NOW) == "running"
     assert effective_status(run_row("r", status="completed", heartbeat=NOW - timedelta(days=1)), NOW) == "completed"
     assert store_module.STALE_AFTER == timedelta(minutes=10)
+
+
+# --- Before and after sql/experiment_schema.sql ---------------------------------------------
+
+EXPERIMENT_COLUMNS = {"experiment_id", "configuration_key", "experiment_batch", "usage"}
+RESULT = {"case_id": "rates", "position": 0, "status": "evaluated", "usage": {"answer": []}}
+
+
+def test_ordinary_runs_are_stored_before_the_experiment_script_is_run(store, supabase):
+    supabase.missing_columns = set(EXPERIMENT_COLUMNS)
+    supabase.tables["eval_runs"] = [run_row("r1")]
+
+    assert store.ready() is True
+    store.add_result("r1", RESULT, {"m": 1}, now=NOW)
+
+    assert supabase.tables["eval_results"] == [
+        {"case_id": "rates", "position": 0, "status": "evaluated", "run_id": "r1"}]
+    assert [r["id"] for r in store.list_runs()] == ["r1"]
+    assert ("eval_runs", "select", ["experiment_id"]) not in supabase.filters
+
+
+def test_after_the_script_usage_is_stored_and_experiment_runs_leave_the_history(store, supabase):
+    supabase.tables["eval_runs"] = [run_row("ordinary"), {**run_row("experiment"), "experiment_id": "e1"}]
+
+    assert store.ready() is True
+    store.add_result("ordinary", RESULT, {}, now=NOW)
+
+    assert supabase.tables["eval_results"][0]["usage"] == {"answer": []}
+    assert [r["id"] for r in store.list_runs()] == ["ordinary"]
+
+
+def test_the_columns_are_noticed_once_the_script_is_run(store, supabase):
+    supabase.missing_columns = set(EXPERIMENT_COLUMNS)
+    store.ready()
+    supabase.missing_columns = set()
+    store.ready()
+    supabase.tables["eval_runs"] = [run_row("r1")]
+    store.add_result("r1", RESULT, {}, now=NOW)
+
+    assert "usage" in supabase.tables["eval_results"][0]
+
+
+def test_experiment_runs_still_count_toward_budgets_and_as_the_active_run(store, supabase):
+    supabase.tables["eval_runs"] = [{**run_row("e", requests={"flash": 9}), "experiment_id": "e1"}]
+    store.ready()
+
+    assert store.requests_since(NOW - timedelta(hours=1)) == {"flash": 9}
+    assert store.active_run(NOW)["id"] == "e"

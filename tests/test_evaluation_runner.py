@@ -451,3 +451,100 @@ def test_tracing_off_records_nothing_and_still_runs(pipeline, fake_store):
 
     assert status == "completed"
     assert fake.spans == []
+
+
+# --- Runs that belong to an experiment (app/experiments/) --------------------------------------------
+
+FOUR_METRICS = ("faithfulness", "contextual_recall", "answer_relevancy", "contextual_precision")
+LINK = runner.ExperimentLink("exp-1", "C", 2)
+
+
+def experiment_request(**fields):
+    values = dict(case_ids=["who-is-kai"], top_k=8, max_context_blocks=8, metrics=FOUR_METRICS,
+                  thresholds={label: 0.95 for label in FOUR_METRICS}, experiment=LINK)
+    return RunRequest(**{**values, **fields})
+
+
+def test_an_ordinary_run_keeps_the_context_limit_of_answer(pipeline, fake_db, fake_store):
+    fake_db.search_results = [{"chunk_id": f"doc{i}#1", "text": f"P{i}.", "similarity": 0.5} for i in range(10)]
+
+    prepared, _, run, _ = run_eval(RunRequest(case_ids=["who-is-kai"], top_k=8), fake_store, pipeline)
+
+    assert prepared.config["max_context_blocks"] == 4 and prepared.config["top_k"] == 8
+    assert len(run["results"][0]["passages"]) == 4
+    assert not {"experiment_id", "configuration_key", "experiment_batch"} & set(prepared.row())
+
+
+def test_an_experiment_run_uses_its_own_parameters_metrics_and_thresholds(pipeline, fake_db, fake_store):
+    fake_db.search_results = [{"chunk_id": f"doc{i}#1", "text": f"P{i}.", "similarity": 0.5} for i in range(10)]
+
+    prepared, _, run, backend = run_eval(experiment_request(), fake_store, pipeline)
+
+    [result] = run["results"]
+    assert len(result["passages"]) == 8
+    assert dict(backend.asked)["who-is-kai"] == list(FOUR_METRICS)
+    assert run["thresholds"] == {label: 0.95 for label in FOUR_METRICS}
+    assert result["passed"] is False  # 0.9 is below this experiment's 0.95
+    assert prepared.config["metrics"] == list(FOUR_METRICS)
+    assert (run["experiment_id"], run["configuration_key"], run["experiment_batch"]) == ("exp-1", "C", 2)
+
+
+def test_the_estimate_and_budget_follow_the_requests_metrics(pipeline, fake_store):
+    answerable = prepare(experiment_request(), fake_store, pipeline, eval_settings())
+    unanswerable = prepare(experiment_request(case_ids=["rates"]), fake_store, pipeline, eval_settings())
+
+    assert answerable.estimate.by_role == {"chat": 1, "embedding": 1, "judge": 7}
+    assert unanswerable.estimate.by_role["judge"] == 5
+    with pytest.raises(runner.BudgetRefused, match="7 needed"):
+        prepare(experiment_request(), fake_store, pipeline, eval_settings(eval_daily_budgets={CHAT: 10, JUDGE: 6}))
+
+
+def test_thresholds_default_to_the_settings_for_the_requested_metrics(pipeline, fake_store):
+    prepared = prepare(experiment_request(thresholds=None), fake_store, pipeline, eval_settings())
+
+    assert prepared.thresholds == {"faithfulness": 0.8, "contextual_recall": 0.7, "answer_relevancy": 0.7,
+                                   "contextual_precision": 0.7}
+
+
+@pytest.mark.parametrize("limit", [0, 21])
+def test_a_context_limit_out_of_range_is_refused(pipeline, fake_store, limit):
+    with pytest.raises(runner.SelectionRefused, match="context limit"):
+        prepare(experiment_request(max_context_blocks=limit), fake_store, pipeline, eval_settings())
+
+
+def test_model_use_is_stored_with_each_result(pipeline, fake_store, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core import usage
+
+    class CountedChat(ScriptedChat):
+        async def generate_answer(self, query, context_blocks):
+            tokens = SimpleNamespace(prompt_tokens=100 * len(self.calls) + 100, completion_tokens=10)
+            usage.record("answer", CHAT, SimpleNamespace(model="served", usage=tokens))
+            return await super().generate_answer(query, context_blocks)
+
+    monkeypatch.setattr(pipeline, "chat_service", CountedChat())
+
+    _, _, run, _ = run_eval(RunRequest(case_ids=["who-is-kai", "rates"]), fake_store, pipeline)
+
+    # Each case has only its own requests.
+    assert [r["usage"]["answer"][0]["input_tokens"] for r in run["results"]] == [100, 200]
+    assert run["results"][0]["usage"]["answer"][0]["served_model"] == "served"
+
+
+def test_a_case_that_never_ran_has_no_usage(pipeline, fake_store):
+    backend = FakeBackend(script={("who-is-kai", "faithfulness"): JudgeRateLimited(JUDGE)})
+
+    _, _, run, _ = run_eval(RunRequest(tags=["smoke"]), fake_store, pipeline, backend=backend)
+
+    assert run["results"][-1]["usage"] == {}
+
+
+def test_experiment_runs_are_tagged_in_traces_and_ordinary_ones_are_not(pipeline, fake_store, recorder):
+    run_eval(experiment_request(), fake_store, pipeline)
+    run_eval(RunRequest(case_ids=["who-is-kai"]), fake_store, pipeline)
+
+    experiment, ordinary = recorder.roots()
+    assert experiment["tags"]["experiment_id"] == "exp-1"
+    assert experiment["tags"]["experiment_configuration"] == "C"
+    assert "experiment_id" not in ordinary["tags"]

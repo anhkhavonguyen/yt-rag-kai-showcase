@@ -122,7 +122,7 @@ def test_a_settings_error_prints_field_names_only(monkeypatch, capsys):
 
 
 def test_ctrl_c_marks_the_run_interrupted_and_exits_1(pipeline, fake_store, monkeypatch, capsys):
-    async def interrupted(question, top_k=6):
+    async def interrupted(question, top_k=6, config=None):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(pipeline, "answer_with_passages", interrupted)

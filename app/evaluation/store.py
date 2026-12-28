@@ -13,6 +13,10 @@ from typing import Any, Dict, List, Mapping, Optional
 logger = logging.getLogger(__name__)
 
 RUNS, RESULTS = "eval_runs", "eval_results"
+# Added by sql/experiment_schema.sql, which may not have been run: ordinary
+# evaluations must work without these columns.
+EXPERIMENT_RUN_COLUMNS = "experiment_id,configuration_key,experiment_batch"
+USAGE_COLUMN = "usage"
 # A running run whose heartbeat is older than this is treated as interrupted.
 STALE_AFTER = timedelta(minutes=10)
 DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT = 20, 100
@@ -51,17 +55,27 @@ class EvaluationStore:
 
     def __init__(self, database):
         self._database = database
+        # Whether the experiment columns exist, as of the last ready().
+        self._experiment_columns = False
 
     def _client(self):
         return self._database.get_client(admin=True)
 
+    def _can_read(self, run_columns: str, result_columns: str) -> bool:
+        client = self._client()
+        client.table(RUNS).select(run_columns).limit(1).execute()
+        client.table(RESULTS).select(result_columns).limit(1).execute()
+        return True
+
     def ready(self) -> bool:
-        """Whether both tables exist and can be read."""
+        """Whether both tables exist and can be read. Also notes whether the experiment columns do."""
         try:
-            client = self._client()
-            client.table(RUNS).select("id").limit(1).execute()
-            client.table(RESULTS).select("id").limit(1).execute()
+            self._experiment_columns = self._can_read(f"id,{EXPERIMENT_RUN_COLUMNS}", f"id,{USAGE_COLUMN}")
             return True
+        except Exception:
+            self._experiment_columns = False
+        try:
+            return self._can_read("id", "id")
         except Exception as exc:
             logger.warning("Evaluation storage isn't ready (%s); run sql/eval_schema.sql", type(exc).__name__)
             return False
@@ -93,9 +107,15 @@ class EvaluationStore:
 
     def add_result(self, run_id: str, result: Mapping[str, Any], requests: Mapping[str, int],
                    now: Optional[datetime] = None) -> None:
-        """Store one case's result, then bump the run's heartbeat and request counts."""
+        """Store one case's result, then bump the run's heartbeat and request counts.
+
+        Without sql/experiment_schema.sql there is no column for `usage`, so it is left out.
+        """
         client = self._client()
-        client.table(RESULTS).insert({**result, "run_id": run_id}).execute()
+        row = {**result, "run_id": run_id}
+        if not self._experiment_columns:
+            row.pop(USAGE_COLUMN, None)
+        client.table(RESULTS).insert(row).execute()
         client.table(RUNS).update({"heartbeat_at": _iso(now or utc_now()), "requests": dict(requests)}) \
             .eq("id", run_id).execute()
 
@@ -135,9 +155,12 @@ class EvaluationStore:
         return result.count or 0
 
     def list_runs(self, limit: int = DEFAULT_LIST_LIMIT) -> List[Dict[str, Any]]:
-        """Runs without their results, newest first."""
+        """Runs without their results, newest first. Runs that belong to an experiment are left out."""
         limit = max(1, min(limit, MAX_LIST_LIMIT))
-        result = self._client().table(RUNS).select("*").order("started_at", desc=True).limit(limit).execute()
+        query = self._client().table(RUNS).select("*")
+        if self._experiment_columns:
+            query = query.is_("experiment_id", "null")
+        result = query.order("started_at", desc=True).limit(limit).execute()
         return list(result.data or [])
 
     def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:

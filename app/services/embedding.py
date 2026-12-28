@@ -10,7 +10,7 @@ import logging
 import math
 from typing import List, Sequence
 import openai
-from ..core import observability
+from ..core import observability, usage
 from ..core.config import DEFAULT_OPENAI_BASE_URL, get_settings
 
 logger = logging.getLogger(__name__)
@@ -85,6 +85,7 @@ class EmbeddingService:
                         metadata={"texts": len(batch), "dimensions": dimensions},
                     )
                     response = self.openai_client.embeddings.create(**request)
+                    usage.record(usage.EMBEDDING, self.embed_model, response)
 
                     items = list(response.data)
                     if len(items) != len(batch):

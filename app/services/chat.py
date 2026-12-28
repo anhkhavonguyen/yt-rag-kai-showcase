@@ -10,7 +10,7 @@ import logging
 from typing import List, Dict, Any
 import openai
 import anthropic
-from ..core import observability
+from ..core import observability, usage as model_usage
 from ..core.config import DEFAULT_OPENAI_BASE_URL, get_settings
 from ..data.default_documents import LINKEDIN_URL
 
@@ -135,6 +135,8 @@ class ChatService:
                     )
                     answer = response.content[0].text
                     usage = _token_metrics(getattr(response, "usage", None), "input_tokens", "output_tokens")
+
+                model_usage.record(model_usage.ANSWER, self.model, response)
 
             except Exception as e:
                 # Log the error type and HTTP status only: provider messages can echo

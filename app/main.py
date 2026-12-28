@@ -34,6 +34,9 @@ from .evaluation.manager import manager as evaluation_manager
 from .evaluation.metrics import deepeval_installed
 from .evaluation.scoring import budget_status, quota_day_start
 from .evaluation.store import EvaluationStore, effective_status, utc_now
+from .experiments.routes import create_router as create_experiments_router
+from .experiments.runner import Lab
+from .experiments.store import ExperimentStore
 
 # Configure logging
 logging.basicConfig(
@@ -390,6 +393,18 @@ async def get_evaluation(run_id: str):
     if run is None:
         return JSONResponse(status_code=404, content={"detail": "Evaluation run not found"})
     return {**run, "status": effective_status(run, utc_now())}
+
+
+# --- AI Experiment Lab (admin only; app/experiments/, README "AI Experiment Lab") ------
+
+experiment_store = ExperimentStore(db)
+app.include_router(create_experiments_router(
+    get_lab=lambda: Lab(experiment_store, evaluation_store, rag_service, settings),
+    get_manager=lambda: evaluation_manager,
+    signed_in=admin_signed_in,
+    require_read=require_admin_read,
+    require_write=require_seed_access,
+))
 
 
 @app.post("/admin/logout", include_in_schema=False)

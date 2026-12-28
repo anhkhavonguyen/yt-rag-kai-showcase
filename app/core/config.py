@@ -6,7 +6,7 @@ Configuration management for the RAG application.
 Handles environment variables and application settings.
 """
 
-from typing import Dict, Literal, Optional, Tuple
+from typing import Dict, Literal, Optional, Sequence, Tuple
 from pydantic_settings import BaseSettings
 from pydantic import Field, field_validator
 
@@ -27,6 +27,17 @@ EVAL_METRIC_LABELS: Tuple[str, ...] = (
 # the rest for visitors, and 400 of Flash-Lite's reported ~500. Set real values
 # from AI Studio. A model without an entry is never called by a run.
 DEFAULT_EVAL_DAILY_BUDGETS: Dict[str, int] = {"gemini-3.5-flash": 10, "gemini-3.5-flash-lite": 400}
+# List prices in USD per million tokens, for the cost estimates of experiments
+# (app/experiments/). The free tier charges nothing. From
+# https://ai.google.dev/gemini-api/docs/pricing on 2026-12-28, with the Gemini 3.6
+# Flash rates that apply from 2027-01-01 (half until then). Google serves requests
+# for gemini-3.5-flash with gemini-3.6-flash. Reasoning tokens count as output.
+DEFAULT_EVAL_MODEL_PRICES: Dict[str, Dict[str, float]] = {
+    "gemini-3.6-flash": {"input": 1.50, "output": 7.50},
+    "gemini-3.5-flash": {"input": 1.50, "output": 7.50},
+    "gemini-3.5-flash-lite": {"input": 0.30, "output": 2.50},
+    "gemini-embedding-2": {"input": 0.20, "output": 0.0},
+}
 
 
 class Settings(BaseSettings):
@@ -105,6 +116,9 @@ class Settings(BaseSettings):
     eval_request_interval_seconds: float = Field(default=6.0, ge=0)
     # JSON object: model -> requests evaluation may make on it per quota day.
     eval_daily_budgets: Dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_EVAL_DAILY_BUDGETS))
+    # JSON object: model -> {"input", "output"}, USD per million tokens.
+    eval_model_prices: Dict[str, Dict[Literal["input", "output"], float]] = Field(
+        default_factory=lambda: {model: dict(price) for model, price in DEFAULT_EVAL_MODEL_PRICES.items()})
 
     @field_validator("eval_judge_model")
     @classmethod
@@ -133,14 +147,21 @@ class Settings(BaseSettings):
             raise ValueError("EVAL_DAILY_BUDGETS values must be 0 or more")
         return value
 
+    @field_validator("eval_model_prices")
+    @classmethod
+    def _complete_prices(cls, value: Dict[str, Dict[str, float]]) -> Dict[str, Dict[str, float]]:
+        if any(set(price) != {"input", "output"} or min(price.values()) < 0 for price in value.values()):
+            raise ValueError('EVAL_MODEL_PRICES needs "input" and "output" of 0 or more for each model')
+        return value
+
     @property
     def eval_metric_labels(self) -> Tuple[str, ...]:
         """The enabled evaluation metrics, in display order."""
         return tuple(self.eval_metrics.split(","))
 
-    def eval_thresholds(self) -> Dict[str, float]:
-        """Pass threshold of each enabled evaluation metric."""
-        return {label: getattr(self, f"eval_threshold_{label}") for label in self.eval_metric_labels}
+    def eval_thresholds(self, labels: Optional[Sequence[str]] = None) -> Dict[str, float]:
+        """Pass threshold of each given evaluation metric; by default, of the enabled ones."""
+        return {label: getattr(self, f"eval_threshold_{label}") for label in labels or self.eval_metric_labels}
 
     class Config:
         """Pydantic configuration."""

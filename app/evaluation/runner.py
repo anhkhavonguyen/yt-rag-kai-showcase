@@ -22,10 +22,11 @@ from datetime import datetime
 from importlib import metadata
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
-from ..core import observability
+from ..core import observability, usage
 from ..data.default_documents import DEFAULT_DOCUMENTS
 from ..services.answer_checks import document_id
 from ..services.chunker import chunker
+from ..services.pipeline_config import DEFAULT_MAX_CONTEXT_BLOCKS, DEFAULT_TOP_K, PipelineConfig
 from . import metrics as deepeval_metrics
 from .dataset import Dataset, DatasetError, EvalCase, SelectionError, load_dataset, select
 from .judge import BudgetReached, JudgeRateLimited, RequestPacer, RunBudget, create_judge
@@ -48,7 +49,8 @@ from .store import utc_now
 
 logger = logging.getLogger(__name__)
 
-TOP_K_MIN, TOP_K_MAX, DEFAULT_TOP_K = 1, 20, 6
+TOP_K_MIN, TOP_K_MAX = 1, 20
+CONTEXT_BLOCKS_MIN, CONTEXT_BLOCKS_MAX = 1, 20
 STOP_AFTER_UNEVALUATED = 3
 CLI_HINT = "Runs are off on this server; run python -m app.evaluation"
 
@@ -93,9 +95,22 @@ class BudgetRefused(PreflightError):
 # --- Requests and prepared runs ----------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class ExperimentLink:
+    """The experiment a run belongs to (app/experiments/)."""
+
+    experiment_id: str
+    configuration_key: str
+    batch: int
+
+
 @dataclass
 class RunRequest:
-    """What to run. None means the default."""
+    """What to run. None means the default.
+
+    Only experiments set the last four: ordinary runs use the metrics and
+    thresholds from the settings, and the context limit of `/answer`.
+    """
 
     case_ids: Optional[List[str]] = None
     tags: Optional[List[str]] = None
@@ -103,6 +118,10 @@ class RunRequest:
     top_k: Optional[int] = None
     include_reason: Optional[bool] = None
     note: Optional[str] = None
+    max_context_blocks: Optional[int] = None
+    metrics: Optional[Sequence[str]] = None
+    thresholds: Optional[Mapping[str, float]] = None
+    experiment: Optional[ExperimentLink] = None
 
 
 @dataclass
@@ -124,6 +143,12 @@ class PreparedRun:
     config: Dict[str, Any]
     note: Optional[str] = None
     budget: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    max_context_blocks: int = DEFAULT_MAX_CONTEXT_BLOCKS
+    experiment: Optional[ExperimentLink] = None
+
+    @property
+    def pipeline(self) -> PipelineConfig:
+        return PipelineConfig(top_k=self.top_k, max_context_blocks=self.max_context_blocks)
 
     @property
     def dataset_version(self) -> str:
@@ -131,8 +156,18 @@ class PreparedRun:
         return content_hash(self.cases)
 
     def row(self) -> Dict[str, Any]:
-        """The eval_runs row created when the run starts."""
+        """The eval_runs row created when the run starts.
+
+        The experiment columns are named only for an experiment's run, so ordinary
+        runs work before sql/experiment_schema.sql has added them.
+        """
+        link = {} if self.experiment is None else {
+            "experiment_id": self.experiment.experiment_id,
+            "configuration_key": self.experiment.configuration_key,
+            "experiment_batch": self.experiment.batch,
+        }
         return {
+            **link,
             "id": self.id,
             "status": "running",
             "trigger": self.trigger,
@@ -202,6 +237,23 @@ def deepeval_version() -> str:
         return "not installed"
 
 
+def pipeline_snapshot(rag, settings, chunks: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """The part of a run's `config` that its request can't change: models, prompt, code and knowledge base."""
+    fingerprint = kb_fingerprint(chunks)
+    return {
+        "chat_model": getattr(rag.chat_service, "model", None) or settings.openai_chat_model,
+        "embed_model": settings.openai_embed_model,
+        "judge_model": settings.eval_judge_model,
+        "temperature": settings.temperature,
+        "prompt_version": prompt_version(),
+        "deepeval_version": deepeval_version(),
+        "commit": current_commit(),
+        "kb_fingerprint": fingerprint,
+        "kb_chunks": len(chunks),
+        "kb_matches_defaults": fingerprint == default_kb_fingerprint(),
+    }
+
+
 # --- Pre-flight ---------------------------------------------------------------------------------
 
 
@@ -225,6 +277,10 @@ async def preflight(request: RunRequest, *, store, rag, settings, trigger: str,
     top_k = request.top_k if request.top_k is not None else DEFAULT_TOP_K
     if not TOP_K_MIN <= top_k <= TOP_K_MAX:
         raise SelectionRefused(f"top_k must be between {TOP_K_MIN} and {TOP_K_MAX}")
+    max_context_blocks = (request.max_context_blocks if request.max_context_blocks is not None
+                          else DEFAULT_MAX_CONTEXT_BLOCKS)
+    if not CONTEXT_BLOCKS_MIN <= max_context_blocks <= CONTEXT_BLOCKS_MAX:
+        raise SelectionRefused(f"the context limit must be between {CONTEXT_BLOCKS_MIN} and {CONTEXT_BLOCKS_MAX}")
 
     if require_library and not deepeval_metrics.deepeval_installed():
         raise LibraryUnavailable(CLI_HINT)
@@ -241,8 +297,10 @@ async def preflight(request: RunRequest, *, store, rag, settings, trigger: str,
         raise KnowledgeBaseMismatch(f"The knowledge base has no chunk of: {', '.join(missing)}. Seed it first.")
 
     include_reason = settings.eval_include_reason if request.include_reason is None else request.include_reason
-    enabled = settings.eval_metric_labels
-    chat_model = getattr(rag.chat_service, "model", None) or settings.openai_chat_model
+    enabled = tuple(request.metrics) if request.metrics else settings.eval_metric_labels
+    thresholds = dict(request.thresholds) if request.thresholds else settings.eval_thresholds(enabled)
+    snapshot = pipeline_snapshot(rag, settings, chunks)
+    chat_model = snapshot["chat_model"]
     run_estimate = estimate(cases, enabled, include_reason, chat_model, settings.openai_embed_model,
                             settings.eval_judge_model, settings.eval_request_interval_seconds)
     budgets = dict(settings.eval_daily_budgets)
@@ -252,19 +310,10 @@ async def preflight(request: RunRequest, *, store, rag, settings, trigger: str,
     except BudgetError as exc:
         raise BudgetRefused(str(exc)) from None
 
-    fingerprint = kb_fingerprint(chunks)
     config = {
-        "chat_model": chat_model,
-        "embed_model": settings.openai_embed_model,
-        "judge_model": settings.eval_judge_model,
+        **snapshot,
         "top_k": top_k,
-        "temperature": settings.temperature,
-        "prompt_version": prompt_version(),
-        "deepeval_version": deepeval_version(),
-        "commit": current_commit(),
-        "kb_fingerprint": fingerprint,
-        "kb_chunks": len(chunks),
-        "kb_matches_defaults": fingerprint == default_kb_fingerprint(),
+        "max_context_blocks": max_context_blocks,
         "metrics": list(enabled),
         "include_reason": include_reason,
         "request_interval_s": settings.eval_request_interval_seconds,
@@ -274,8 +323,9 @@ async def preflight(request: RunRequest, *, store, rag, settings, trigger: str,
     return PreparedRun(
         id=str(uuid.uuid4()), trigger=trigger, dataset=dataset, cases=cases, selection=selection,
         top_k=top_k, include_reason=include_reason, enabled=tuple(enabled),
-        thresholds=settings.eval_thresholds(), estimate=run_estimate, used_today=used, budgets=budgets,
+        thresholds=thresholds, estimate=run_estimate, used_today=used, budgets=budgets,
         config=config, note=request.note, budget=budget_status(used, budgets),
+        max_context_blocks=max_context_blocks, experiment=request.experiment,
     )
 
 
@@ -324,8 +374,14 @@ def _not_evaluated(case: EvalCase, position: int, reason: str, enabled: Sequence
         "scores": {label: {"applicable": False} for label in enabled
                    if label not in applicable_metrics(case.answerable, enabled)},
         "status": NOT_EVALUATED, "passed": False, "reason": reason,
-        "latency_ms": None, "judge_ms": None,
+        "latency_ms": None, "judge_ms": None, "usage": {},
     }
+
+
+def _experiment_tags(link: Optional[ExperimentLink]) -> Dict[str, str]:
+    if link is None:
+        return {}
+    return {"experiment_id": link.experiment_id, "experiment_configuration": link.configuration_key}
 
 
 class _Stop(Exception):
@@ -349,15 +405,15 @@ async def _evaluate_case(prepared: PreparedRun, case: EvalCase, position: int, *
     except BudgetReached as exc:
         raise _Stop(f"stopped early: daily budget reached for {exc.model}") from None
     await pacer.acquire()
-    with observability.workflow("evaluation_case") as root:
+    with usage.collect() as used, observability.workflow("evaluation_case") as root:
         root.record(
             input=case.question,
             metadata={"eval_run_id": prepared.id, "eval_case_id": case.id},
             tags={"source": "evaluation", "eval_run_id": prepared.id, "eval_case_id": case.id,
-                  "dataset_version": prepared.dataset_version},
+                  "dataset_version": prepared.dataset_version, **_experiment_tags(prepared.experiment)},
         )
         budget.record(prepared.config["embed_model"])
-        outcome = await rag.answer_with_passages(case.question, prepared.top_k)
+        outcome = await rag.answer_with_passages(case.question, config=prepared.pipeline)
         response = outcome.response
         mode = response["debug"]["answer_mode"]
         if mode in ("no_results", "error"):
@@ -404,6 +460,7 @@ async def _evaluate_case(prepared: PreparedRun, case: EvalCase, position: int, *
             "reason": reason,
             "latency_ms": response["debug"].get("latency_ms"),
             "judge_ms": judge_ms,
+            "usage": used.to_dict(),
         }
 
         root.record(
