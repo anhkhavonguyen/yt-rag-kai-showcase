@@ -17,6 +17,7 @@ from . import answer_checks
 from .embedding import embedding_service
 from .chat import ChatUnavailableError, chat_service
 from .chunker import chunker
+from .pipeline_config import DEFAULT_MAX_CONTEXT_BLOCKS, PipelineConfig
 from ..data.default_documents import DEFAULT_DOCUMENTS, DOCUMENT_TITLES
 
 logger = logging.getLogger(__name__)
@@ -150,22 +151,27 @@ class RAGService:
         spans under it (see app/core/observability.py). When tracing is on, the
         workflow span also carries live answer checks (`_check_answer`).
         """
-        outcome = await self._answer_traced(query, top_k)
+        outcome = await self._answer_traced(query, PipelineConfig(top_k=top_k))
         return outcome.response
 
-    async def answer_with_passages(self, query: str, top_k: int = 6) -> AnswerOutcome:
+    async def answer_with_passages(
+        self, query: str, top_k: int = 6, *, config: Optional[PipelineConfig] = None
+    ) -> AnswerOutcome:
         """`answer_query`, plus the passages given to the chat model.
 
         The same pipeline, tracing and live checks as `answer_query`; used by
-        evaluation runs (app/evaluation/), never by `/answer`.
+        evaluation runs (app/evaluation/), never by `/answer`. `config`, set by
+        experiments, replaces `top_k` and can also change the context limit.
         """
-        return await self._answer_traced(query, top_k)
+        return await self._answer_traced(query, config or PipelineConfig(top_k=top_k))
 
-    async def _answer_traced(self, query: str, top_k: int) -> AnswerOutcome:
+    async def _answer_traced(self, query: str, config: PipelineConfig) -> AnswerOutcome:
         """The traced pipeline shared by `answer_query` and `answer_with_passages`."""
         with observability.workflow("answer_question") as span:
-            span.record(input=query, metadata={"top_k": top_k})
-            response, top_score, context_blocks = await self._answer(query, top_k)
+            span.record(input=query, metadata={"top_k": config.top_k})
+            if config.max_context_blocks != DEFAULT_MAX_CONTEXT_BLOCKS:
+                span.record(metadata={"max_context_blocks": config.max_context_blocks})
+            response, top_score, context_blocks = await self._answer(query, config)
             if span.recording:
                 self._check_answer(span, response, top_score)
 
@@ -228,7 +234,7 @@ class RAGService:
             logger.warning("Answer checks failed (%s); the answer is unaffected", type(e).__name__)
 
     async def _answer(
-        self, query: str, top_k: int
+        self, query: str, config: PipelineConfig
     ) -> Tuple[Dict[str, Any], Optional[float], List[Dict[str, Any]]]:
         """The pipeline behind `answer_query`, without its tracing and summary log line.
 
@@ -264,8 +270,8 @@ class RAGService:
 
             # Step 2: Vector similarity search
             with observability.retrieval("vector_search") as span:
-                span.record(input=query, metadata={"top_k": top_k})
-                search_results = await self.db.vector_search(query_embedding, top_k)
+                span.record(input=query, metadata={"top_k": config.top_k})
+                search_results = await self.db.vector_search(query_embedding, config.top_k)
                 span.record(output=[self._retrieved_document(row) for row in search_results])
             top_score = self._top_score(search_results)
 
@@ -273,7 +279,7 @@ class RAGService:
                 return result(NO_RESULTS_TEXT, [], [], 'no_results'), top_score, []
 
             # Step 3: Deduplicate and prepare context
-            context_blocks = self._prepare_context(search_results)
+            context_blocks = self._prepare_context(search_results, config.max_context_blocks)
             context_ids = [block['chunk_id'] for block in context_blocks]
 
         except Exception as e:
@@ -337,12 +343,15 @@ class RAGService:
         passages = [f"[{block['chunk_id']}] {block.get('text', '')}" for block in context_blocks]
         return "\n\n".join([EXTRACTIVE_LEAD, *passages])
     
-    def _prepare_context(self, search_results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _prepare_context(
+        self, search_results: List[Dict[str, Any]], max_blocks: int = DEFAULT_MAX_CONTEXT_BLOCKS
+    ) -> List[Dict[str, Any]]:
         """
         Prepare context blocks from search results with simple deduplication.
         
         Args:
             search_results: Raw search results from database
+            max_blocks: The most passages to keep
             
         Returns:
             Processed context blocks
@@ -362,7 +371,7 @@ class RAGService:
                 seen_prefixes.add(base_id)
             
             # Limit to reasonable context size
-            if len(context_blocks) >= 4:
+            if len(context_blocks) >= max_blocks:
                 break
         
         logger.info(f"Prepared {len(context_blocks)} unique context blocks")

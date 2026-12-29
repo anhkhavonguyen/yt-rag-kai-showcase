@@ -28,8 +28,8 @@
             padding: 6px 12px;
         }
 
-        /* Phone: the nav links show their icons only; the words stay their accessible names */
-        @media (max-width: 599px) {
+        /* Narrow: the nav links show their icons only; the words stay their accessible names */
+        @media (max-width: 899px) {
             .top-bar-inner {
                 gap: var(--space-2);
             }
@@ -42,6 +42,16 @@
                 clip: rect(0 0 0 0);
                 clip-path: inset(50%);
                 white-space: nowrap;
+            }
+        }
+
+        @media (max-width: 419px) {
+            .top-bar .badge {
+                display: none;
+            }
+
+            .top-bar-nav a:not([class*="button"]) {
+                padding: 8px;
             }
         }
 
@@ -483,6 +493,10 @@
                 <a href="/admin/evaluation" aria-current="page">
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg>
                     <span class="nav-label">AI Evaluation</span>
+                </a>
+                <a href="/admin/experiments">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7.5 15h9"/></svg>
+                    <span class="nav-label">AI Experiment Lab</span>
                 </a>
                 <a href="/chat">
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>

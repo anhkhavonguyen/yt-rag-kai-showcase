@@ -5,8 +5,8 @@
 Request models for the RAG API endpoints.
 """
 
-from typing import List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Annotated, Dict, List, Optional
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
 
 class DocumentChunk(BaseModel):
@@ -49,3 +49,59 @@ class EvaluationRunRequest(BaseModel):
     include_reason: Optional[bool] = Field(None, description="Ask the judge to explain each score")
     note: Optional[str] = Field(None, max_length=200, description="Free text stored with the run")
     dry_run: bool = Field(False, description="Only estimate the run; start nothing")
+
+
+# Names that error messages may repeat are limited to plain identifiers.
+Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,80}$")]
+
+
+class ExperimentSelection(BaseModel):
+    """The evaluation cases of an experiment. Empty means the whole dataset."""
+    model_config = ConfigDict(extra="forbid")
+
+    case_ids: Optional[List[Identifier]] = Field(None, max_length=100)
+    tags: Optional[List[Identifier]] = Field(None, max_length=20)
+    limit: Optional[int] = Field(None, ge=1, le=100)
+
+
+class ExperimentConfiguration(BaseModel):
+    """One configuration. app/experiments/parameters.py lists the parameters."""
+    model_config = ConfigDict(extra="forbid")
+
+    key: Identifier
+    label: Optional[str] = Field(None, max_length=200)
+    params: Dict[Identifier, StrictInt] = Field(default_factory=dict, max_length=20)
+
+
+class ExperimentRequest(BaseModel):
+    """Body of POST /admin/api/experiments. app/experiments/definition.py checks the rules."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., max_length=1000)
+    hypothesis: Optional[str] = Field(None, max_length=10000)
+    selection: ExperimentSelection = Field(default_factory=ExperimentSelection)
+    metrics: List[Identifier] = Field(..., max_length=20)
+    configurations: List[ExperimentConfiguration] = Field(..., max_length=20)
+    baseline_key: Identifier
+
+
+class ExperimentChanges(BaseModel):
+    """Body of PATCH /admin/api/experiments/{id}. Only the fields sent are changed."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field("", max_length=1000)
+    hypothesis: Optional[str] = Field(None, max_length=10000)
+    conclusion: Optional[str] = Field(None, max_length=10000)
+    archived: bool = False
+    selection: ExperimentSelection = Field(default_factory=ExperimentSelection)
+    metrics: List[Identifier] = Field(default_factory=list, max_length=20)
+    configurations: List[ExperimentConfiguration] = Field(default_factory=list, max_length=20)
+    baseline_key: Identifier = ""
+
+
+class ExperimentBatchRequest(BaseModel):
+    """Body of POST /admin/api/experiments/{id}/batches."""
+    model_config = ConfigDict(extra="forbid")
+
+    max_cases: Optional[int] = Field(None, ge=1, le=100, description="Run at most this many cases")
+    dry_run: bool = Field(False, description="Only plan and estimate the batch; start nothing")

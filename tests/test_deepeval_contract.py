@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.core import usage
 from app.core.config import Settings
 from app.evaluation import metrics as metrics_module
 from app.evaluation import scoring
@@ -287,6 +288,43 @@ def test_gemini_judge_runs_the_default_metrics_within_the_budget():
     assert len(endpoint.requests) == 4
     assert budget.counts == {"gemini-3.5-flash-lite": 4}
     assert {r["model"] for r in endpoint.requests} == {"gemini-3.5-flash-lite"}
+
+
+class CountedReplies(SchemaReplies):
+    """The same endpoint for every metric's schema, reporting a served model and tokens."""
+
+    async def create(self, **request):
+        reply = await super().create(**request)
+        name = request["response_format"]["json_schema"]["name"]
+        if name == "Statements":
+            reply.choices[0].message.content = json.dumps({"statements": ["Kai worked at DXC."]})
+        reply.model = "gemini-3.5-flash-lite-001"
+        reply.usage = SimpleNamespace(prompt_tokens=100, completion_tokens=10, total_tokens=130)
+        return reply
+
+
+@pytest.mark.parametrize("case, expected", [(ANSWERABLE, 7), (UNANSWERABLE, 5)])
+def test_every_judge_request_reaches_the_usage_collector(case, expected):
+    """DeepEval runs steps in its own asyncio tasks; they must share the case's collector."""
+    endpoint = CountedReplies()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=endpoint))
+    settings = Settings()
+    judge = create_judge(settings, RequestPacer(0), RunBudget({settings.eval_judge_model: 400}), clients=(client, None))
+    built = build_metrics(case, judge, tuple(scoring.METRIC_LABELS), THRESHOLDS, False)
+
+    async def measured():
+        with usage.collect() as used:
+            results = await measure(built, build_test_case(case, ANSWER, PASSAGES))
+        return used.to_dict(), results
+
+    used, results = asyncio.run(measured())
+
+    assert all("score" in entry for entry in results.values()), results
+    assert len(endpoint.requests) == expected
+    assert used == {"judge": [{
+        "model": "gemini-3.5-flash-lite", "served_model": "gemini-3.5-flash-lite-001", "requests": expected,
+        "input_tokens": 100 * expected, "output_tokens": 30 * expected,
+    }]}
 
 
 # --- Environment and import isolation -------------------------------------------------------------

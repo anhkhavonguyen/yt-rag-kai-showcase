@@ -323,13 +323,15 @@ yt-rag/
 │   │   └── chunker.py    # Text processing utilities
 │   ├── evaluation/       # AI Evaluation: model-judged runs (python -m app.evaluation)
 │   │   └── datasets/     # The evaluation cases (kai_profile.json)
+│   ├── experiments/      # AI Experiment Lab: compare configurations (python -m app.experiments)
 │   └── main.py           # FastAPI app & routes
 ├── evals/                # Offline answer evaluation (python -m evals)
 │   └── questions/        # The answers and guardrails question sets
 ├── sql/
 │   ├── init_supabase.sql # Database setup script
-│   └── eval_schema.sql   # Tables for AI Evaluation runs (optional)
-├── static/               # Chat page, admin pages (incl. admin-evaluation.html), theme
+│   ├── eval_schema.sql   # Tables for AI Evaluation runs (optional)
+│   └── experiment_schema.sql # Table and links for the AI Experiment Lab (optional)
+├── static/               # Chat page, admin pages, theme
 ├── .env.example          # Environment template
 ├── requirements.txt      # Python dependencies
 ├── Dockerfile           # Container configuration
@@ -640,6 +642,126 @@ The run records the model it used, so the dashboard's comparison shows the chang
 **Small differences are noise.** The judge is a model, so the same configuration scores slightly differently from run to run. Run the same configuration twice and note how much each metric moves. That is the run-to-run variance. Treat any change smaller than that as noise, not as an improvement or a regression.
 
 **How this differs from `python -m evals`.** `python -m evals` checks answers with fixed rules: required and forbidden phrases, citations, Markdown. It costs about 2 requests per question, and never calls a judge. This tool asks a model to judge whether answers are faithful to their passages and whether retrieval found what they need, and keeps a history to compare. Use `python -m evals` for quick guardrail checks, and this tool to measure quality before and after a change.
+
+## 🔬 AI Experiment Lab
+
+An evaluation run scores one configuration. An experiment compares several: the same questions, the same models and prompt, and only the chosen parameters changed. It answers "is B better than A?" with a fixed set of rules, and says so when the data can't tell.
+
+| | |
+|---|---|
+| **Where** | The **AI Experiment Lab** admin page (`/admin/experiments`), or `python -m app.experiments` |
+| **Setup** | Run [`sql/experiment_schema.sql`](sql/experiment_schema.sql) once in Supabase, after `sql/eval_schema.sql`. Until then the rest of the app works as before |
+| **What can vary** | `top_k` (chunks retrieved) and the context limit (the most passages the model is given), each 1 to 20 |
+| **What it reuses** | The dataset, pipeline, judge, budgets and result tables of [AI Evaluation](#️-ai-evaluation-judged-by-a-model). An experiment's runs are ordinary evaluation runs with a link to the experiment |
+| **What it doesn't touch** | Visitors' answers and the knowledge base. A winning configuration is reported, never applied |
+
+### How it fits together
+
+```
+page or CLI ──> planner        which cases fit today's budgets, under which configurations
+                  │
+                  v
+                batch runner   checks the controlled variables, then for each configuration:
+                  │               one ordinary evaluation run (app/evaluation/runner.py)
+                  v
+                eval_runs, eval_results     linked by experiment_id; tokens stored per case
+                  │
+                  v
+                comparison     computed when you look: changes, verdicts, latency, cost
+```
+
+| File in `app/experiments/` | Job |
+|---|---|
+| `parameters.py` | What an experiment can vary, as data. The form and the validation are built from it |
+| `definition.py` | Checks a new experiment |
+| `planner.py` | Chooses the next batch |
+| `runner.py` | Checks the controlled variables and starts the runs |
+| `comparison.py` | Every rule for changes, verdicts and cost, with no database access |
+| `report.py`, `routes.py`, `__main__.py` | What the page and the CLI show |
+
+### Experiment 001: retrieval optimization
+
+The **Retrieval optimization** template fills in the form:
+
+| Configuration | `top_k` | Context limit |
+|---|---|---|
+| A (baseline) | 4 | 4 |
+| B | 6 | 6 |
+| C | 8 | 8 |
+
+**Why the context limit changes too.** `top_k` alone changes nothing here. The pipeline keeps the best chunk of each document and gives the model at most 4 passages. Every default document fits in one chunk, so `top_k` 4, 6 and 8 all give the model the same 4 passages. Visitors are effectively getting A today. The lab warns when configurations may not differ, and its verdict is "no real difference" when the passages were the same in every case.
+
+### Batches and daily quotas
+
+A **batch** takes as many cases as today's `EVAL_DAILY_BUDGETS` allow and runs them under every configuration, one after another. Press **Continue** on the next day for the next batch. With the default budgets and all four metrics:
+
+| Experiment 001 on | Requests | Chat | Embedding | Judge | Days |
+|---|---|---|---|---|---|
+| One answerable case | 27 | 3 | 3 | 21 | 1 |
+| `smoke` (6 cases) | 156 | 18 | 18 | 120 | 2 |
+| All 31 cases | 813 | 93 | 93 | 627 | 11 |
+
+- **Every batch covers all configurations,** so a change at the provider affects them alike, and there is something to compare after day one.
+- **Nothing is paid for twice.** A case that was evaluated is never repeated. One that wasn't (budget, rate limit, restart, Ctrl-C) stays pending, and the next batch starts with cases that only some configurations have finished.
+- **Batches and evaluation runs share the budgets,** and only one runs at a time. **At most N cases** (`--max-cases`) leaves room for other runs.
+- **Keep the page open** while a batch runs: on Render's free plan it keeps the service awake.
+
+### Controlled variables
+
+The first batch freezes what must stay the same: the chat, embedding and judge models, the temperature, the system prompt, the DeepEval version, the dataset, the knowledge base, the metrics and the thresholds. If one has changed, the next batch is refused and names it, before any model request. The threshold settings are the exception: a started experiment keeps its own.
+
+Three differences only give a warning: another Git commit, runs made both on the server and from the command line, and another model reported by the provider under the same name.
+
+### Read the comparison
+
+All figures cover only the cases that every configuration has completed.
+
+- **Metric change:** *improved* or *regressed* when the average moves by at least 0.05, otherwise *no clear change*. The judge isn't perfectly repeatable, so smaller moves are noise.
+- **Case change:** *improved*, *deteriorated* or *mixed* when a score moves by at least 0.10, otherwise *unchanged*. Cases that newly pass or fail are marked. Open one to see the answers, scores and passages side by side.
+
+| Verdict (the first that applies) | When |
+|---|---|
+| Not enough data | Fewer than 15 compared cases, so always for `smoke` |
+| No real difference | The model was given the same passages in every case |
+| Better | A metric improved, none regressed, and no more cases newly fail than newly pass |
+| Worse | A metric regressed and none improved |
+| No clear difference | No metric changed clearly |
+| Mixed | Anything else. You decide the trade-off |
+
+The **leading** configuration is the better one with the highest overall score. A tie goes to the one using fewer tokens.
+
+### Latency, tokens and cost
+
+- **Latency** covers embedding, search and generation, without judging. Look at the median: one slow request distorts the average of a few cases.
+- **Tokens** come from the provider. What it doesn't report is shown as "not reported", never as zero.
+- **Cost** is an estimate at list prices, per 1,000 answers. The free tier charges nothing. Judging is shown separately, because production doesn't pay for it.
+
+`EVAL_MODEL_PRICES` holds the prices in USD per million tokens. Setting it replaces the whole list, so include every model you use. The defaults are Google's list prices from 1 January 2027:
+
+| Model | Input | Output |
+|---|---|---|
+| `gemini-3.6-flash`, `gemini-3.5-flash` | 1.50 | 7.50 |
+| `gemini-3.5-flash-lite` | 0.30 | 2.50 |
+| `gemini-embedding-2` | 0.20 | 0 |
+
+### From the command line
+
+```bash
+python -m app.experiments list
+python -m app.experiments show 1                 # progress and comparison
+python -m app.experiments run 1                  # next batch: shows the estimate, then asks
+python -m app.experiments run 1 --max-cases 1 --yes
+```
+
+`run` exits with `0` when every case of the batch was evaluated, `2` when some weren't, and `1` when it couldn't start, failed or was interrupted. Use it when the server can't run evaluations. The results appear on the page either way. Create experiments on the page.
+
+### Before you trust a result
+
+- The expected answers need the owner's review, and the margins above are starting points until a calibration run shows how much scores vary by themselves (tasks 2.3 and 9.1 to 9.3 of [`deepeval-ai-evaluation`](openspec/changes/deepeval-ai-evaluation/tasks.md)).
+- Try one case first, and check that A, B and C gave the model 4, 6 and 8 passages.
+- C gives the model 8 of the 10 documents. A larger knowledge base may behave differently.
+
+**Later experiments** (prompts, chunking, models, hybrid search, reranking) each need a new parameter and the pipeline step that honors it. The tables, batches and comparison stay. The [design](openspec/changes/ai-experiment-lab/design.md) explains each decision.
 
 ## 🤖 Agent Orchestrator
 

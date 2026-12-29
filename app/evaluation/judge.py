@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple, Type
 from openai import AsyncOpenAI, OpenAI
 from pydantic import BaseModel, ValidationError
 
-from ..core import observability
+from ..core import observability, usage
 from ..core.config import DEFAULT_OPENAI_BASE_URL
 
 logger = logging.getLogger(__name__)
@@ -205,6 +205,7 @@ class JudgeClient:
         raise JudgeUnavailableError(type(exc).__name__, status) from None
 
     def _result(self, response, span, schema):
+        usage.record(usage.JUDGE, self.model, response)
         try:
             content = response.choices[0].message.content
         except (AttributeError, IndexError, TypeError):
