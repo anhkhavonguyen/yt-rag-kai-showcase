@@ -29,6 +29,7 @@ PLACEHOLDER_SETTINGS = {
     "LLM_MODELS": "{}",
     # The built-in value. It needs the Gemini endpoint, so it is skipped unless a test sets that.
     "CHAT_FALLBACK_MODELS": "gemini-3.5-flash-lite",
+    "EVAL_CHAT_MODEL": "",  # empty = the configured chat model
     "SEED_TOKEN": "",  # empty = /seed open; tests that need a token set it explicitly
     "ENVIRONMENT": "test",
     # Datadog tracing stays off: no key, and switched off as a second guard.

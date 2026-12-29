@@ -2,13 +2,28 @@
 
 ## ADDED Requirements
 
-### Requirement: Ordinary runs use the configured chat model
-A run that doesn't belong to an experiment SHALL be answered by the configured chat model.
+### Requirement: Ordinary runs use the configured chat model unless a setting names another
+A run that doesn't belong to an experiment SHALL be answered by the configured chat model, or by the model that the setting `EVAL_CHAT_MODEL` names by its key in the model list. The setting SHALL NOT change who answers visitors, who judges, or which model answers a configuration of an experiment. A model that can't be used SHALL be refused when a run is planned or started, with the reason and before any model request, and SHALL NOT keep the application from starting.
 
 #### Scenario: Run from the AI Evaluation page
-- **GIVEN** an OpenRouter key is configured
+- **GIVEN** an OpenRouter key is configured and `EVAL_CHAT_MODEL` isn't set
 - **WHEN** the admin starts a run from the AI Evaluation page
 - **THEN** the configured chat model answers, with the same estimate as before this change, and OpenRouter receives nothing
+
+#### Scenario: Evaluate Nemotron while Flash's budget is used up
+- **GIVEN** `EVAL_CHAT_MODEL` is `nemotron-3.5-super-vl`, and today's budget of Gemini 3.5 Flash is used up
+- **WHEN** the admin starts a run from the AI Evaluation page
+- **THEN** the confirmation names Nemotron, its answers count toward OpenRouter's budget, and the run starts
+
+#### Scenario: Experiment with the configured model
+- **GIVEN** `EVAL_CHAT_MODEL` is `nemotron-3.5-super-vl`
+- **WHEN** a batch runs whose baseline has no model of its own
+- **THEN** the configured chat model answers the baseline
+
+#### Scenario: Wrong key
+- **GIVEN** `EVAL_CHAT_MODEL` is `nvidia`
+- **WHEN** the admin plans a run
+- **THEN** it is refused, the message names the setting and lists the keys, and the chat page keeps working
 
 ### Requirement: Each run records its provider and model
 A run SHALL record the provider, the model ID, the host if one is fixed, and the request settings that answered its cases, next to the retrieval settings, prompt version and dataset version that it already records.

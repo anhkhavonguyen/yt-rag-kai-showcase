@@ -170,6 +170,7 @@ Without a gate, as in the command, a retry is allowed and nothing is paced. The 
 - A quota also gives its time zone. `requests_since` is called once for the Pacific day and, only when an OpenRouter model is involved, once for the UTC day.
 - Pre-flight reads OpenRouter's counter and uses the lower of both remainders. This covers requests from the command and from other applications with the same account.
 - A paid model would need its own entry in `EVAL_DAILY_BUDGETS`, or the run is refused. This is the existing rule.
+- `EVAL_CHAT_MODEL` (added on 2026-12-29, owner's request) names who answers ordinary runs, so that Flash's 10 requests a day don't block AI Evaluation. It is a key of the model list, checked when a run is planned and not at the start, because an evaluation setting must not take the chat page down. Experiments ignore it: their configurations without a model mean `default`, and a changed setting must not change a started experiment.
 
 ### 8. The model in the lab
 

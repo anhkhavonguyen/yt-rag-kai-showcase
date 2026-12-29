@@ -879,8 +879,9 @@
         function showConfirm(estimate) {
             const body = clear($('confirmBody'));
             const e = estimate.estimate;
-            body.append(el('p', { text: estimate.case_count + ' case(s): about ' + e.total
-                + ' Gemini requests, about ' + e.minutes + ' minutes.' }));
+            const provider = Object.keys(e.requests).some((quota) => quota.startsWith('openrouter:')) ? '' : 'Gemini ';
+            body.append(el('p', { text: estimate.case_count + ' case(s), answered by ' + estimate.answered_by + ': about ' + e.total
+                + ' ' + provider + 'requests, about ' + e.minutes + ' minutes.' }));
             const items = el('ul');
             for (const [model, count] of Object.entries(e.requests)) {
                 const budget = (estimate.budget || {})[model];

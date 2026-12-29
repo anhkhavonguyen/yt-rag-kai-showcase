@@ -122,6 +122,15 @@ def test_invalid_evaluation_settings_are_refused(tmp_path, monkeypatch, env, fie
     assert [e["loc"] for e in error.value.errors()] == [(field,)]
 
 
+@pytest.mark.parametrize("env, key", [
+    ({}, "default"), ({"EVAL_CHAT_MODEL": "  "}, "default"),
+    ({"EVAL_CHAT_MODEL": " nemotron-3.5-super-vl "}, "nemotron-3.5-super-vl"),
+])
+def test_evaluation_runs_are_answered_by_the_configured_model_unless_named(tmp_path, monkeypatch, env, key):
+    monkeypatch.delenv("EVAL_CHAT_MODEL", raising=False)
+    assert _eval_settings(tmp_path, monkeypatch, **env).eval_chat_model == key
+
+
 def test_all_four_metrics_load_in_display_order(tmp_path, monkeypatch):
     settings = _eval_settings(
         tmp_path, monkeypatch,

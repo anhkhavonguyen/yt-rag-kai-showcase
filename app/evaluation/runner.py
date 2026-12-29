@@ -118,9 +118,9 @@ class ExperimentLink:
 class RunRequest:
     """What to run. None means the default.
 
-    Only experiments set the last five: ordinary runs use the metrics and
-    thresholds from the settings, and the context limit and the configured chat
-    model of `/answer`. `model` is a key of the model list.
+    Only experiments set the last five: ordinary runs use the metrics,
+    thresholds and chat model from the settings, and the context limit of
+    `/answer`. `model` is a key of the model list.
     """
 
     case_ids: Optional[List[str]] = None
@@ -202,6 +202,7 @@ class PreparedRun:
         return {
             "case_ids": [case.id for case in self.cases],
             "case_count": len(self.cases),
+            "answered_by": self.config["answer_model"]["label"],
             "estimate": self.estimate.to_dict(),
             "budget": self.budget,
         }
@@ -274,15 +275,33 @@ def usable_model(key: str, settings, configured: Optional[str] = None) -> catalo
     `configured` is the chat model the pipeline really has, for the entry `default`.
     """
     try:
-        spec = catalog.models(settings).get(key)
+        listed = catalog.models(settings)
     except catalog.CatalogError as exc:
         raise ModelRefused(f"The model list is set wrongly: {exc}") from None
+    spec = listed.get(key)
     if spec is None:
-        raise ModelRefused(f"The model {key} isn't in the model list")
+        raise ModelRefused(f"The model {key} isn't in the model list: {', '.join(listed)}")
     reason = catalog.unavailable_reason(spec, settings)
     if reason:
         raise ModelRefused(f"The model {key} can't be used: it {catalog.explain(reason, spec)}")
     return spec.model_copy(update={"model": configured}) if key == DEFAULT_MODEL and configured else spec
+
+
+def answering_model(request: RunRequest, settings) -> str:
+    """The key of the model that answers a run, checked. Raises ModelRefused. Makes no request.
+
+    EVAL_CHAT_MODEL is for ordinary runs only: an experiment's configuration
+    without a model of its own means the configured chat model.
+    """
+    if request.model or request.experiment:
+        key = request.model or DEFAULT_MODEL
+        usable_model(key, settings)
+        return key
+    try:
+        usable_model(settings.eval_chat_model, settings)
+    except ModelRefused as refused:
+        raise ModelRefused(f"EVAL_CHAT_MODEL can't be used. {refused}") from None
+    return settings.eval_chat_model
 
 
 # --- Pre-flight ---------------------------------------------------------------------------------
@@ -313,7 +332,7 @@ async def preflight(request: RunRequest, *, store, rag, settings, trigger: str,
     if not CONTEXT_BLOCKS_MIN <= max_context_blocks <= CONTEXT_BLOCKS_MAX:
         raise SelectionRefused(f"the context limit must be between {CONTEXT_BLOCKS_MIN} and {CONTEXT_BLOCKS_MAX}")
 
-    usable_model(request.model or DEFAULT_MODEL, settings)
+    model_key = answering_model(request, settings)
 
     if require_library and not deepeval_metrics.deepeval_installed():
         raise LibraryUnavailable(CLI_HINT)
@@ -333,7 +352,7 @@ async def preflight(request: RunRequest, *, store, rag, settings, trigger: str,
     enabled = tuple(request.metrics) if request.metrics else settings.eval_metric_labels
     thresholds = dict(request.thresholds) if request.thresholds else settings.eval_thresholds(enabled)
     snapshot = pipeline_snapshot(rag, settings, chunks)
-    model = usable_model(request.model or DEFAULT_MODEL, settings, snapshot["chat_model"])
+    model = usable_model(model_key, settings, snapshot["chat_model"])
     run_estimate = estimate(cases, enabled, include_reason, model.quota, settings.openai_embed_model,
                             settings.eval_judge_model, settings.eval_request_interval_seconds)
     involved = list(dict.fromkeys([model.quota, settings.eval_judge_model]))

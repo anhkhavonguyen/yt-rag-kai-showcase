@@ -93,6 +93,13 @@ def test_a_run_shows_the_model_that_answered_and_old_runs_their_configured_one()
     assert "el('td', { text: answerModel(config) || '—' })" in html
 
 
+def test_the_confirmation_names_the_model_that_would_answer():
+    html = PAGE.read_text(encoding="utf-8")
+
+    assert "' case(s), answered by ' + estimate.answered_by" in html
+    assert "quota.startsWith('openrouter:')" in html  # then they aren't only Gemini requests
+
+
 def test_pass_and_fail_are_never_color_alone():
     html = PAGE.read_text(encoding="utf-8")
 

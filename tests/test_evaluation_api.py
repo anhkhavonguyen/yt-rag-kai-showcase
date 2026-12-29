@@ -12,6 +12,7 @@ from app.core import admin_session
 from app.evaluation.manager import EvaluationManager
 from app.evaluation.store import utc_now
 from conftest import PLACEHOLDER_SETTINGS
+from app.services.llm import openrouter
 from test_evaluation_runner import ROWS, seed_defaults
 
 ADMIN_TOKEN = "evaluation-admin-token"
@@ -106,6 +107,27 @@ def test_dry_run_estimates_without_creating_a_run(client, fake_store, evaluation
     assert body["budget"] == {CHAT: {"used": 0, "limit": 100}, JUDGE: {"used": 0, "limit": 400}}
     assert fake_store.runs == {}
     assert evaluation_backend == []
+
+
+def test_a_dry_run_names_the_model_that_would_answer(client, monkeypatch):
+    settings = app.main.settings
+    dry_run = {"dry_run": True, "tags": ["smoke"]}
+    assert client.post(URL, json=dry_run, headers=bearer()).json()["answered_by"] == f"{CHAT} (configured)"
+
+    monkeypatch.setattr(settings, "eval_chat_model", "nemotron-3.5-super-vl")
+    refused = client.post(URL, json=dry_run, headers=bearer())
+    assert refused.status_code == 409 and "set OPENROUTER_API_KEY" in refused.json()["detail"]
+
+    async def left_today(key):
+        return openrouter.FreeRequests(used=0, limit=50, remaining=50)
+
+    monkeypatch.setattr(settings, "openrouter_api_key", "KEY-SECRET-123")
+    monkeypatch.setattr(openrouter, "free_requests", left_today)
+    response = client.post(URL, json=dry_run, headers=bearer())
+    assert response.json()["answered_by"] == "Nemotron 3.5 Super VL (OpenRouter, free)"
+    assert response.json()["estimate"]["requests"] == {"openrouter:free": 6, "test-embed-model": 6, JUDGE: 23}
+    assert response.json()["budget"]["openrouter:free"] == {"used": 0, "limit": 45}
+    assert "KEY-SECRET" not in response.text
 
 
 def test_dry_run_works_without_deepeval(client, monkeypatch):
