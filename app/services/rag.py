@@ -17,7 +17,9 @@ from . import answer_checks
 from .embedding import embedding_service
 from .chat import ChatUnavailableError, chat_service
 from .chunker import chunker
-from .pipeline_config import DEFAULT_MAX_CONTEXT_BLOCKS, PipelineConfig
+from .llm import registry
+from .llm.base import count_attempts
+from .pipeline_config import DEFAULT_MAX_CONTEXT_BLOCKS, DEFAULT_MODEL, PipelineConfig
 from ..data.default_documents import DEFAULT_DOCUMENTS, DOCUMENT_TITLES
 
 logger = logging.getLogger(__name__)
@@ -49,6 +51,20 @@ class AnswerOutcome:
     """
     response: Dict[str, Any]
     passages: List[Dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class _Written:
+    """How the chat models answered: the text, or None when none of them did.
+
+    `model` is the key of the model that answered, else of the last one asked;
+    `attempts` are its requests, and `failure` is the kind of the last failure.
+    """
+    text: Optional[str]
+    model: str
+    attempts: int
+    failure: Optional[str] = None
+    fallback: bool = False
 
 
 class RAGService:
@@ -130,7 +146,7 @@ class RAGService:
             return SeedResult(inserted=inserted_count, removed=removed_count)
 
         except Exception as e:
-            logger.error(f"Seeding failed: {e}")
+            logger.error(f"Seeding failed: {observability.error_label(e)}")
             raise
     
     async def answer_query(self, query: str, top_k: int = 6) -> Dict[str, Any]:
@@ -151,7 +167,7 @@ class RAGService:
         spans under it (see app/core/observability.py). When tracing is on, the
         workflow span also carries live answer checks (`_check_answer`).
         """
-        outcome = await self._answer_traced(query, PipelineConfig(top_k=top_k))
+        outcome = await self._answer_traced(query, PipelineConfig(top_k=top_k), registry.serving_visitor())
         return outcome.response
 
     async def answer_with_passages(
@@ -161,12 +177,17 @@ class RAGService:
 
         The same pipeline, tracing and live checks as `answer_query`; used by
         evaluation runs (app/evaluation/), never by `/answer`. `config`, set by
-        experiments, replaces `top_k` and can also change the context limit.
+        experiments, replaces `top_k` and can also change the context limit and
+        the chat model. A model that fails is never replaced by another here.
         """
-        return await self._answer_traced(query, config or PipelineConfig(top_k=top_k))
+        return await self._answer_traced(query, config or PipelineConfig(top_k=top_k), True)
 
-    async def _answer_traced(self, query: str, config: PipelineConfig) -> AnswerOutcome:
-        """The traced pipeline shared by `answer_query` and `answer_with_passages`."""
+    async def _answer_traced(self, query: str, config: PipelineConfig, name_model: bool) -> AnswerOutcome:
+        """The traced pipeline shared by `answer_query` and `answer_with_passages`.
+
+        The span names the chat model when `name_model` is set, and whenever a
+        model failed or needed a retry.
+        """
         with observability.workflow("answer_question") as span:
             span.record(input=query, metadata={"top_k": config.top_k})
             if config.max_context_blocks != DEFAULT_MAX_CONTEXT_BLOCKS:
@@ -185,10 +206,26 @@ class RAGService:
                 },
                 tags={'answer_mode': debug['answer_mode']},
             )
+            asked = ""
+            if 'model' in debug:  # a chat model was asked
+                spec = registry.find(debug['model'])
+                fallback = "true" if debug['fallback'] else "false"
+                asked = f" model={spec.model} fallback={fallback}"
+                if name_model or debug['failure'] or debug['attempts'] > 1:
+                    span.record(
+                        metadata={
+                            'model_key': spec.key,
+                            'provider': spec.provider,
+                            'retries': debug['attempts'] - 1,
+                            **({'failure': debug['failure']} if debug['failure'] else {}),
+                        },
+                        tags={'fallback': fallback},
+                    )
             trace_id = observability.current_trace_id()
             logger.info(
-                "Answer finished: mode=%s latency=%sms citations=%s%s",
+                "Answer finished: mode=%s%s latency=%sms citations=%s%s",
                 debug['answer_mode'],
+                asked,
                 debug['latency_ms'],
                 len(response['citations']),
                 f" trace_id={trace_id}" if trace_id else "",
@@ -252,6 +289,7 @@ class RAGService:
             top_doc_ids: List[str],
             answer_mode: str,
             context_blocks: List[Dict[str, Any]] = (),
+            written: Optional[_Written] = None,
         ) -> Dict[str, Any]:
             return {
                 'text': text,
@@ -261,6 +299,12 @@ class RAGService:
                     'top_doc_ids': top_doc_ids,
                     'latency_ms': int((time.time() - start_time) * 1000),
                     'answer_mode': answer_mode,
+                    **({} if written is None else {
+                        'model': written.model,
+                        'attempts': written.attempts,
+                        'failure': None if written.text else written.failure,
+                        'fallback': written.fallback,
+                    }),
                 },
             }
 
@@ -288,19 +332,43 @@ class RAGService:
             return result(RETRIEVAL_ERROR_TEXT, [], [], 'error'), top_score, []
 
         # Step 4: Generate answer, or fall back to the retrieved passages
-        try:
-            answer_text = await self.chat_service.generate_answer(query, context_blocks)
-        except ChatUnavailableError:
-            logger.warning("Chat model unavailable; returning retrieved passages instead")
+        written = await self._write_answer(query, context_blocks, config.model, start_time)
+        if written.text is None:
+            logger.warning("No chat model answered; returning retrieved passages instead")
             response = result(
-                self._extractive_answer(context_blocks), context_ids, context_ids, 'extractive', context_blocks
+                self._extractive_answer(context_blocks), context_ids, context_ids, 'extractive', context_blocks,
+                written,
             )
             return response, top_score, context_blocks
 
         # Step 5: Extract citations from answer
-        citations = self._extract_citations(answer_text, context_blocks)
-        response = result(answer_text, citations, context_ids, 'generated', context_blocks)
+        citations = self._extract_citations(written.text, context_blocks)
+        response = result(written.text, citations, context_ids, 'generated', context_blocks, written)
         return response, top_score, context_blocks
+
+    async def _write_answer(
+        self, query: str, context_blocks: List[Dict[str, Any]], model: str, start_time: float
+    ) -> _Written:
+        """Ask the chat model and, only for a visitor's question, the fallback models after it.
+
+        All get the same passages. The first answer is used, and no further model
+        is asked once the visitor has waited `registry.VISITOR_WAIT_S`.
+        """
+        written = None
+        for key in (model, *registry.fallback_models()):
+            if written is not None and time.time() - start_time >= registry.VISITOR_WAIT_S:
+                logger.warning("No further chat model asked: the visitor has waited too long")
+                break
+            # The configured model is asked exactly as before there was a choice.
+            choice = {} if key == DEFAULT_MODEL else {'model': key}
+            with count_attempts() as attempts:
+                try:
+                    text = await self.chat_service.generate_answer(query, context_blocks, **choice)
+                    return _Written(text, key, max(attempts.sent, 1), fallback=written is not None)
+                except ChatUnavailableError as failed:
+                    written = _Written(None, key, max(attempts.sent, 1), failure=failed.kind)
+            logger.warning("Chat model %s failed: %s", registry.find(key).model, written.failure)
+        return written
 
     @staticmethod
     def _top_score(rows: List[Dict[str, Any]]) -> Optional[float]:

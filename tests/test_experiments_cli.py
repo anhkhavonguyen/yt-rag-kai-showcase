@@ -7,13 +7,16 @@ import app.evaluation.__main__ as evaluation_cli
 from app.core.config import Settings
 from app.evaluation.judge import JudgeRateLimited
 from app.experiments.__main__ import main
-from test_evaluation_runner import JUDGE, FakeBackend, no_model_requests
-from test_experiment_runner import (  # noqa: F401 - lab and pipeline are fixtures
+from test_evaluation_runner import JUDGE, FakeBackend, no_model_requests, refused
+from test_experiment_runner import (  # noqa: F401 - lab, models_lab, openrouter_api and pipeline are fixtures
     SMOKE,
     BackendPerRun,
+    compare_models,
     create_experiment,
     lab,
+    models_lab,
     next_day,
+    openrouter_api,
     pairs,
     pipeline,
 )
@@ -50,6 +53,31 @@ def test_a_batch_runs_after_confirmation_and_exits_0(lab, capsys):  # noqa: F811
     assert "Estimated Gemini requests: 27" in out  # 3 chat, 3 embedding, 21 judge
     assert "5 case(s) left" in out and "not enough data" in out
     assert [r["trigger"] for r in lab.experiments.runs(experiment["id"])] == ["cli"] * 3
+
+
+def test_reasons_are_planned_and_stored_on_request(lab, capsys):  # noqa: F811
+    create_experiment(lab.experiments)
+
+    assert run(lab, "run", "1", "--max-cases", "1", "--reasons", "--yes") == 0
+
+    out = capsys.readouterr().out
+    assert "Estimated Gemini requests: 39" in out and "with the judge's reasons" in out  # 33 judge instead of 21
+    assert "(budget 400, resets " in out
+    [stored] = lab.evaluations.results[next(iter(lab.evaluations.runs))]
+    assert all(entry["reason"] for entry in stored["scores"].values())
+
+
+def test_a_model_comparison_shows_each_model_and_quota(models_lab, capsys):  # noqa: F811
+    models_lab.api.replies = [refused(404), "Kai."]
+    compare_models(models_lab.lab, None, "gemma-4-31b")
+
+    assert run(models_lab.lab, "run", "1", "--max-cases", "2", "--yes") == 2
+
+    out = capsys.readouterr().out
+    assert "Estimated requests: " in out and "Gemini requests" not in out
+    assert "openrouter:free                 2" in out and " 00:00 UTC)" in out
+    assert "answered by            google/gemma-4-31b-it:free (openrouter, host google-ai-studio)" in out
+    assert f"not passed: {SMOKE[0]}: unavailable: the model was unavailable" in out
 
 
 @pytest.mark.parametrize("answer", ["", "n", "no"])

@@ -2,7 +2,7 @@
 
     python -m app.experiments list
     python -m app.experiments show 1
-    python -m app.experiments run 1 [--max-cases N] [--yes]
+    python -m app.experiments run 1 [--max-cases N] [--reasons] [--yes]
 
 `run` evaluates the experiment's next batch: as many cases as today's request
 budgets allow, under every configuration. Run it again another day to continue.
@@ -35,6 +35,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     for command in (show, run):
         command.add_argument("number", type=_positive, help="the experiment's number, e.g. 1")
     run.add_argument("--max-cases", type=_positive, metavar="N", help="evaluate at most N cases per configuration")
+    run.add_argument("--reasons", action="store_true",
+                     help="ask the judge to explain each score, with one more judge request each")
     run.add_argument("--yes", action="store_true", help="start without asking for confirmation")
     return parser.parse_args(argv)
 
@@ -65,6 +67,23 @@ def _cost_text(cost: Mapping[str, Any]) -> str:
     return _number(cost["per_1000_usd"], "${:.2f}") + note
 
 
+def _model_text(model: Mapping[str, Any]) -> str:
+    details = ", ".join(filter(None, [model["provider"], model["host"] and f"host {model['host']}"]))
+    served = [name for name in model["served"] if name != model["model"]]
+    return (model["model"] or model["key"]) + (f" ({details})" if details else "") \
+        + (f", served by {', '.join(served)}" if served else "")
+
+
+def print_failed_cases(cases: List[Mapping[str, Any]]) -> None:
+    for case in cases:
+        if not case["metrics"]:
+            print(f"   not passed: {case['case_id']}: {case['reason'] or case['status']}")
+        for metric in case["metrics"]:
+            why = f": {metric['reason']}" if metric["reason"] else ""
+            print(f"   not passed: {case['case_id']}: {metric['metric']} {metric['score']:.2f}, "
+                  f"threshold {metric['threshold']:.2f}{why}")
+
+
 def print_report(found: Mapping[str, Any]) -> None:
     experiment, comparison = found["experiment"], found["comparison"]
     done = found["cases_total"] - found["cases_unfinished"]
@@ -78,6 +97,7 @@ def print_report(found: Mapping[str, Any]) -> None:
     for row in comparison["configurations"]:
         role = "baseline" if row["is_baseline"] else f"verdict: {row['verdict']['key']}"
         print(f"\n{row['key']}  {row['label']}  [{role}]")
+        print(f"   answered by            {_model_text(found['models'][row['key']])}")
         if row["verdict"]:
             print(f"   {'; '.join(row['verdict']['reasons'])}")
         for label, metric in row["metrics"].items():
@@ -90,10 +110,12 @@ def print_report(found: Mapping[str, Any]) -> None:
         print(f"   tokens per answer      {_number(tokens['input'], '{:.0f}')} in, "
               f"{_number(tokens['output'], '{:.0f}')} out")
         print(f"   cost of 1,000 answers  {_cost_text(row['answer_cost'])}")
+        print_failed_cases(found["failed_cases"][row["key"]])
     leading = comparison["leading"]
     print(f"\n{f'Leading: {leading}' if leading else 'No candidate beats the baseline.'} "
           "Nothing is applied to production.")
-    print("Costs are estimates at list prices; the free tier charges nothing.")
+    print("Costs are estimates at list prices, for a free model those of its paid version. "
+          "The free tier charges nothing.")
 
 
 def print_plan(plan: Mapping[str, Any], experiment: Mapping[str, Any]) -> None:
@@ -101,13 +123,15 @@ def print_plan(plan: Mapping[str, Any], experiment: Mapping[str, Any]) -> None:
     for run in plan["runs"]:
         print(f"  configuration {run['configuration_key']}: {', '.join(run['case_ids'])}")
     estimate = plan["estimate"]
-    print(f"Estimated Gemini requests: {estimate['total']} (about {estimate['minutes']:g} min)")
+    several = any(quota.startswith("openrouter:") for quota in estimate["requests"])
+    print(f"Estimated {'' if several else 'Gemini '}requests: {estimate['total']} (about {estimate['minutes']:g} min)"
+          + (", with the judge's reasons" if plan["include_reason"] else ""))
     for model, count in estimate["requests"].items():
         budget = plan["budget"].get(model)
         if budget:
             left = budget["limit"] - budget["used"] - count
             print(f"  {model:<28} {count:>4}   today: {budget['used']} used, {left} left after this batch "
-                  f"(budget {budget['limit']})")
+                  f"(budget {budget['limit']}, resets {plan['budget_resets'][model][:16].replace('T', ' ')} UTC)")
         else:
             print(f"  {model:<28} {count:>4}   (not budgeted)")
     print(f"Cases left after this batch: {plan['cases_left']}")
@@ -140,7 +164,7 @@ async def run_cli(args, lab, *, input_fn: Callable[[str], str] = input, backend=
             print_report(report(lab, experiment))
             return EXIT_DONE
 
-        prepared = await prepare_batch(lab, experiment["id"], max_cases=args.max_cases)
+        prepared = await prepare_batch(lab, experiment["id"], max_cases=args.max_cases, include_reason=args.reasons)
         print_plan(prepared.describe(), experiment)
         if not args.yes and input_fn("Start this batch? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Not started.")

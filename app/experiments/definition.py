@@ -7,14 +7,14 @@ Design: openspec/changes/ai-experiment-lab/design.md, Decisions 1, 2 and 7.
 
 import re
 from itertools import combinations
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from ..evaluation.dataset import Dataset, SelectionError, select
 from ..evaluation.scoring import METRIC_LABELS
-from .parameters import BY_KEY, CONTEXT_LIMIT, PARAMETERS, TOP_K
+from .parameters import CONTEXT_LIMIT, MAX_CONFIGURATIONS, MAX_LABEL, PARAMETERS, TOP_K, Parameter
 
-MIN_CONFIGURATIONS, MAX_CONFIGURATIONS = 2, 5
-MAX_NAME, MAX_LABEL, MAX_TEXT = 120, 60, 2000
+MIN_CONFIGURATIONS = 2
+MAX_NAME, MAX_TEXT = 120, 2000
 _KEY_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,12}$")
 
 
@@ -31,16 +31,35 @@ def _text(value: Any, field: str, limit: int, required: bool = False) -> Optiona
     return text or None
 
 
-def _params(key: str, given: Mapping[str, Any]) -> Dict[str, int]:
-    """A value for every parameter: the given one, else the production default."""
-    unknown = sorted(set(given) - set(BY_KEY))
+def _choice(key: str, parameter: Parameter, value: Any) -> str:
+    """The chosen value, if it is one of the parameter's and can be used now."""
+    choice = next((choice for choice in parameter.choices if choice.value == value), None)
+    if choice is None:
+        raise DefinitionError(f"configuration {key}: {parameter.key} must be one of "
+                              f"{', '.join(choice.value for choice in parameter.choices)}")
+    if not choice.available:
+        raise DefinitionError(f"configuration {key}: {choice.label} {choice.reason}")
+    return choice.value
+
+
+def _params(key: str, given: Mapping[str, Any], parameters: Sequence[Parameter]) -> Dict[str, Union[int, str]]:
+    """The configuration's values: each number, given or the production default, and each choice that isn't the default.
+
+    A default choice is left out, so definitions from before there was a choice stay the same.
+    """
+    names = [parameter.key for parameter in parameters]
+    unknown = sorted(set(given) - set(names))
     if unknown:
         raise DefinitionError(f"configuration {key}: unknown parameter(s) {', '.join(unknown)}; "
-                              f"an experiment can vary {', '.join(BY_KEY)}")
+                              f"an experiment can vary {', '.join(names)}")
     params = {}
-    for parameter in PARAMETERS:
+    for parameter in parameters:
         value = given.get(parameter.key)
         value = parameter.default if value is None else value
+        if parameter.choices:
+            if _choice(key, parameter, value) != parameter.default:
+                params[parameter.key] = value
+            continue
         if isinstance(value, bool) or not isinstance(value, int) \
                 or not parameter.minimum <= value <= parameter.maximum:
             raise DefinitionError(f"configuration {key}: {parameter.key} must be a whole number "
@@ -49,7 +68,7 @@ def _params(key: str, given: Mapping[str, Any]) -> Dict[str, int]:
     return params
 
 
-def _configurations(given: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+def _configurations(given: Sequence[Mapping[str, Any]], parameters: Sequence[Parameter]) -> List[Dict[str, Any]]:
     if not MIN_CONFIGURATIONS <= len(given) <= MAX_CONFIGURATIONS:
         raise DefinitionError(f"an experiment needs {MIN_CONFIGURATIONS} to {MAX_CONFIGURATIONS} configurations")
     configurations: List[Dict[str, Any]] = []
@@ -62,7 +81,7 @@ def _configurations(given: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
         configurations.append({
             "key": key,
             "label": _text(item.get("label"), f"configuration {key}: label", MAX_LABEL) or key,
-            "params": _params(key, item.get("params") or {}),
+            "params": _params(key, item.get("params") or {}, parameters),
         })
     for one, other in combinations(configurations, 2):
         if one["params"] == other["params"]:
@@ -91,15 +110,17 @@ def clean_texts(given: Mapping[str, Any]) -> Dict[str, Optional[str]]:
     return texts
 
 
-def build(definition: Mapping[str, Any], dataset: Dataset) -> Dict[str, Any]:
+def build(definition: Mapping[str, Any], dataset: Dataset,
+          parameters: Sequence[Parameter] = PARAMETERS) -> Dict[str, Any]:
     """The stored columns of a valid definition. Raises DefinitionError.
 
     `definition` has name, hypothesis, selection ({case_ids, tags, limit}),
     metrics, configurations ([{key, label, params}]) and baseline_key.
+    `parameters` are what it may vary; parameters.all_parameters() adds the model.
     """
     texts = clean_texts({field: definition.get(field) for field in ("name", "hypothesis")})
     metrics = _metrics(definition.get("metrics") or ())
-    configurations = _configurations(definition.get("configurations") or ())
+    configurations = _configurations(definition.get("configurations") or (), parameters)
     keys = [configuration["key"] for configuration in configurations]
     baseline = definition.get("baseline_key")
     if baseline not in keys:
@@ -129,7 +150,7 @@ def design_warnings(configurations: Sequence[Mapping[str, Any]]) -> List[str]:
     pairs = []
     for one, other in combinations(configurations, 2):
         a, b = one["params"], other["params"]
-        differing = {key for key in a if a[key] != b.get(key)}
+        differing = {key for key in {*a, *b} if a.get(key) != b.get(key)}
         if differing == {TOP_K} and min(a[TOP_K], b[TOP_K]) >= a[CONTEXT_LIMIT]:
             pairs.append(f"{one['key']} and {other['key']}")
     if not pairs:

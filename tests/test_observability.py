@@ -264,6 +264,8 @@ def test_a_failing_evaluation_is_swallowed_and_the_span_still_finishes():
         ("https://api.openai.com/v1", "openai", "openai"),
         ("https://generativelanguage.googleapis.com/v1beta/openai/", "anthropic", "anthropic"),
         ("https://my-proxy.example.com/v1", "openai", "custom"),
+        ("https://openrouter.ai/api/v1", "openai", "openrouter"),
+        ("https://openrouter.ai.example.com/api/v1", "openai", "custom"),
     ],
 )
 def test_provider_label(base_url, ai_provider, expected):

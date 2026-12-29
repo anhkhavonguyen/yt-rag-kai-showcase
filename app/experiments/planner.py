@@ -8,30 +8,35 @@ Design: openspec/changes/ai-experiment-lab/design.md, Decision 4.
 """
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from ..evaluation import quotas
 from ..evaluation.dataset import EvalCase
 from ..evaluation.scoring import (
     EVALUATED,
     BudgetError,
     Estimate,
+    add_estimates,
     check_budget,
     estimate,
     judge_requests,
     quota_day_start,
 )
 
-# A metric's reason costs one more judge request and doesn't change its score.
-INCLUDE_REASON = False
-
 
 @dataclass(frozen=True)
 class Models:
+    """What each kind of request is counted under: a model, or a quota that models share."""
+
     chat: str
     embedding: str
     judge: str
+    by_configuration: Mapping[str, str] = field(default_factory=dict)  # those that don't use `chat`
+
+    def answering(self, configuration_key: str) -> str:
+        return self.by_configuration.get(configuration_key, self.chat)
 
 
 @dataclass(frozen=True)
@@ -47,6 +52,7 @@ class BatchPlan:
     case_ids: List[str]
     estimate: Estimate
     cases_left: int          # still unfinished after this batch, if all of it succeeds
+    include_reason: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -56,6 +62,7 @@ class BatchPlan:
             "runs": [{"configuration_key": run.configuration_key, "case_ids": run.case_ids} for run in self.runs],
             "estimate": self.estimate.to_dict(),
             "cases_left": self.cases_left,
+            "include_reason": self.include_reason,
         }
 
 
@@ -89,11 +96,14 @@ def _rotated(keys: Sequence[str], batch: int) -> List[str]:
 
 def plan_batch(cases: Sequence[EvalCase], evaluated: Mapping[str, Mapping[str, Any]], *, number: int,
                metrics: Sequence[str], models: Models, used: Mapping[str, int], budgets: Mapping[str, int],
-               interval_s: float, now: datetime, max_cases: Optional[int] = None) -> Optional[BatchPlan]:
+               interval_s: float, now: datetime, max_cases: Optional[int] = None, include_reason: bool = False,
+               notes: Optional[Mapping[str, str]] = None) -> Optional[BatchPlan]:
     """The next batch, or None when nothing is pending. Raises BudgetError when no case fits today.
 
     `cases` are the experiment's, in dataset order; `evaluated` has an entry for
-    every configuration, in display order.
+    every configuration, in display order. With `include_reason` each metric
+    costs one more judge request, and its score stays the same. `notes` explain
+    a number of `used`.
     """
     pending = {case.id: pending_configurations(case.id, evaluated) for case in cases}
     waiting = [case for case in cases if pending[case.id]]
@@ -103,12 +113,13 @@ def plan_batch(cases: Sequence[EvalCase], evaluated: Mapping[str, Mapping[str, A
     waiting.sort(key=lambda case: len(pending[case.id]) == len(evaluated))
 
     def needs(case: EvalCase) -> Counter:
-        runs = len(pending[case.id])
-        needed = Counter({models.chat: runs})
-        needed[models.judge] += runs * judge_requests(case.answerable, metrics, INCLUDE_REASON)
+        needed = Counter(models.answering(key) for key in pending[case.id])
+        needed[models.judge] += len(pending[case.id]) * judge_requests(case.answerable, metrics, include_reason)
         return needed
 
-    budgeted: Tuple[str, ...] = tuple(dict.fromkeys((models.chat, models.judge)))
+    # The scarcest of these decides how many cases fit.
+    answering = [models.answering(key) for key in evaluated if any(key in pending[case.id] for case in waiting)]
+    budgeted: Tuple[str, ...] = tuple(dict.fromkeys((*answering, models.judge)))
     check_budget({}, {}, budgets, budgeted)  # names a model that has no budget at all
     chosen: List[EvalCase] = []
     needed: Counter = Counter()
@@ -119,11 +130,14 @@ def plan_batch(cases: Sequence[EvalCase], evaluated: Mapping[str, Mapping[str, A
         chosen.append(case)
         needed = total
     if not chosen:
-        try:
-            check_budget(used, needs(waiting[0]), budgets, budgeted)
-        except BudgetError as exc:
-            raise BudgetError(f"Not enough of today's request budget for one case: {exc}. The quota day resets at "
-                              f"{quota_reset(now):%Y-%m-%d %H:%M} UTC.") from None
+        short = []
+        for quota in budgeted:
+            try:
+                check_budget(used, needs(waiting[0]), budgets, (quota,), notes)
+            except BudgetError as exc:
+                short.append((quotas.next_reset(quota, now), str(exc)))
+        raise BudgetError(f"Not enough of today's request budget for one case: {'; '.join(why for _, why in short)}. "
+                          f"The quota day resets at {max(reset for reset, _ in short):%Y-%m-%d %H:%M} UTC.")
 
     runs = [PlannedRun(key, [case.id for case in chosen if key in pending[case.id]])
             for key in _rotated(list(evaluated), number)]
@@ -131,7 +145,9 @@ def plan_batch(cases: Sequence[EvalCase], evaluated: Mapping[str, Mapping[str, A
     by_id = {case.id: case for case in chosen}
     return BatchPlan(
         number=number, runs=runs, case_ids=[case.id for case in chosen],
-        estimate=estimate([by_id[case_id] for run in runs for case_id in run.case_ids], metrics, INCLUDE_REASON,
-                          models.chat, models.embedding, models.judge, interval_s),
-        cases_left=len(waiting) - len(chosen),
+        estimate=add_estimates([
+            estimate([by_id[case_id] for case_id in run.case_ids], metrics, include_reason,
+                     models.answering(run.configuration_key), models.embedding, models.judge, interval_s)
+            for run in runs], interval_s),
+        cases_left=len(waiting) - len(chosen), include_reason=include_reason,
     )

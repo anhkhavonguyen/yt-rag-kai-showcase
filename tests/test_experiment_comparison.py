@@ -5,6 +5,7 @@ import pytest
 from app.core.config import DEFAULT_EVAL_DAILY_BUDGETS, Settings
 from app.experiments import comparison
 from app.experiments.comparison import compare, compare_case, verdict
+from app.services.llm import catalog
 
 PRICES = {"chat": {"input": 1.5, "output": 7.5}, "embed": {"input": 0.2, "output": 0.0},
           "judge": {"input": 0.3, "output": 2.5}}
@@ -288,6 +289,86 @@ def test_differing_commits_triggers_and_served_models_are_each_reported():
     assert "abc, def" in commits
     assert "command line" in triggers and "latencies" in triggers
     assert "Answers" in models and "gemini-3.6-flash, gemini-4-flash" in models
+
+
+def test_configurations_with_their_own_models_give_no_warning():
+    results = [{"usage": {"answer": [entry("maker/one:free", 10, 10, "maker/one")]}},
+               {"usage": {"answer": [entry("maker/two:free", 10, 10, "maker/two")]}}] * 2
+
+    assert comparison.provenance_warnings([run(), run()], results) == []
+
+
+def test_one_configured_model_served_by_two_is_reported_among_several():
+    results = [{"usage": {"answer": [entry("maker/one:free", 10, 10, served)]}} for served in ("one-v1", "one-v2")]
+    results.append({"usage": {"answer": [entry("maker/two:free", 10, 10, "two-v1")]}})
+
+    [warning] = comparison.provenance_warnings([run(), run()], results)
+
+    assert "one-v1, one-v2" in warning and "two-v1" not in warning
+
+
+# --- Configurations with different models ----------------------------------------------------------
+
+
+GEMMA = "google/gemma-4-31b-it:free"
+
+
+def answered(model, tokens_in, tokens_out, served=None, **fields):
+    return {"usage": {**usage(), "answer": [entry(model, tokens_in, tokens_out, served)]}, **fields}
+
+
+def test_a_free_model_costs_what_its_paid_version_would():
+    prices = {**PRICES, **catalog.list_prices(Settings(_env_file=None))}
+
+    found = compared({"A": lambda i: result(f"c{i}"),
+                      "B": lambda i: result(f"c{i}", **answered(GEMMA, 1000, 100, "google/gemma-4-31b-it"))},
+                     prices=prices)
+
+    # 1,000 tokens in and 100 out at 0.045 and 0.075, and 10 tokens to embed at 0.2, per million; for 1,000 answers.
+    assert row(found, "B")["answer_cost"]["per_1000_usd"] == pytest.approx(0.045 + 0.0075 + 0.002)
+    assert row(found, "B")["answer_cost"]["unpriced"] == []
+
+
+def test_the_settings_prices_come_before_the_lists():
+    settings = Settings(_env_file=None, eval_model_prices={GEMMA: {"input": 9, "output": 9}})
+
+    assert catalog.list_prices(settings)[GEMMA] == {"input": 9, "output": 9}
+    assert catalog.list_prices(settings)["nvidia/nemotron-3.5-super-vl:free"] == {"input": 0.15, "output": 0.47}
+
+
+@pytest.mark.parametrize("one, other", [({}, {"model": "gemma-4-31b"}), ({"model": "gemma-4-31b"}, {}),
+                                        ({"model": "gemma-4-31b"}, {"model": "nemotron-3.5-super-vl"})])
+def test_different_models_can_differ_with_the_same_passages(one, other):
+    numbers = {"top_k": 6, "max_context_blocks": 4}
+
+    assert not comparison._acts_through_context_only({**numbers, **one}, {**numbers, **other})
+    assert comparison._acts_through_context_only({**numbers, **one, "top_k": 8}, {**numbers, **one})
+
+
+# --- Failed cases -------------------------------------------------------------------------------------
+
+
+def test_failed_cases_use_the_counted_result_else_the_latest_attempt():
+    low = {"faithfulness": {"score": 0.6, "threshold": 0.8, "passed": False, "reason": "One claim has no source."},
+           "contextual_recall": {"score": 0.9, "threshold": 0.7, "passed": True}}
+    missed = dict(status="not_evaluated", scores={}, passed=False)
+    results = [
+        {**result("c0", passed=False), "scores": low, "reason": "faithfulness", "run_id": "one"},
+        {**result("c1"), **missed, "reason": "busy: the model was busy", "run_id": "one"},
+        {**result("c1"), **missed, "reason": "timeout: the model reached its time limit", "run_id": "two"},
+        {**result("c2"), **missed, "reason": "busy: the model was busy", "run_id": "one"},
+        {**result("c2"), "run_id": "two"},
+    ]
+    runs = [{"id": "one", "configuration_key": "A"}, {"id": "two", "configuration_key": "A"}]
+
+    found = comparison.failed_cases(experiment(4), runs, results)
+
+    assert found == {"A": [
+        {"case_id": "c0", "status": "evaluated", "reason": "faithfulness", "metrics": [
+            {"metric": "faithfulness", "score": 0.6, "threshold": 0.8, "reason": "One claim has no source."}]},
+        {"case_id": "c1", "status": "not_evaluated", "reason": "timeout: the model reached its time limit",
+         "metrics": []},
+    ], "B": []}
 
 
 # --- Prices ---------------------------------------------------------------------------------------

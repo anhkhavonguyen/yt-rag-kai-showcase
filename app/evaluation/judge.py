@@ -18,6 +18,7 @@ from pydantic import BaseModel, ValidationError
 
 from ..core import observability, usage
 from ..core.config import DEFAULT_OPENAI_BASE_URL
+from ..services.llm.base import RequestGate
 
 logger = logging.getLogger(__name__)
 
@@ -76,12 +77,15 @@ class RequestPacer:
             return 0.0
         return self._last + self.interval - self._clock()
 
-    async def acquire(self) -> None:
+    async def acquire(self) -> float:
+        """Wait for the next start. Returns the seconds it took."""
+        asked = self._clock()
         async with self._lock:
             wait = self._wait()
             if wait > 0:
                 await self._sleep(wait)
             self._last = self._clock()
+        return self._last - asked
 
     def acquire_blocking(self, sleep: Callable[[float], Any] = time.sleep) -> None:
         """The same, for the sync path DeepEval uses only outside async mode."""
@@ -119,6 +123,31 @@ class RunBudget:
         """Give back a reserved request that was never sent."""
         if self.counts.get(model, 0) > 0:
             self.counts[model] -= 1
+
+
+class RunGate(RequestGate):
+    """Connects a chat model's further requests with the run's budget and pace.
+
+    A case's first chat request is reserved and paced by the runner.
+    """
+
+    def __init__(self, budget: RunBudget, pacer: RequestPacer):
+        super().__init__()
+        self._budget = budget
+        self._pacer = pacer
+
+    def allow_retry(self, quota: str) -> bool:
+        try:
+            self._budget.reserve(quota)
+        except BudgetReached:
+            return False
+        return True
+
+    def give_back(self, quota: str) -> None:
+        self._budget.release(quota)
+
+    async def pace(self) -> None:
+        self.add_wait(await self._pacer.acquire())
 
 
 def create_clients(settings) -> Tuple[AsyncOpenAI, OpenAI]:

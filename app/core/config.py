@@ -6,7 +6,7 @@ Configuration management for the RAG application.
 Handles environment variables and application settings.
 """
 
-from typing import Dict, Literal, Optional, Sequence, Tuple
+from typing import Any, Dict, Literal, Optional, Sequence, Tuple
 from pydantic_settings import BaseSettings
 from pydantic import Field, field_validator
 
@@ -67,6 +67,19 @@ class Settings(BaseSettings):
     # Anthropic Configuration
     anthropic_api_key: str = Field(default="", env="ANTHROPIC_API_KEY")
     anthropic_chat_model: str = Field(default="claude-3-5-sonnet-20240620", env="ANTHROPIC_CHAT_MODEL")
+
+    # More chat models (app/services/llm/catalog.py, README "Chat models"). They are
+    # used by the AI Experiment Lab and `python -m app.services.llm`, and only free
+    # ones as a fallback for visitors.
+    # OpenRouter's key. Empty: its models are listed, but never asked.
+    openrouter_api_key: str = Field(default="")
+    # True allows OpenRouter models that cost money. Never needed for the free ones.
+    openrouter_allow_paid: bool = Field(default=False)
+    # JSON object: key -> fields of a new entry, or changed fields of a built-in one.
+    llm_models: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    # Keys of the models that answer a visitor when the configured chat model
+    # can't, in this order, comma-separated. "off" or empty: none.
+    chat_fallback_models: str = Field(default="gemini-3.5-flash-lite")
     
     # Admin token for POST /seed (sent as "Authorization: Bearer <token>").
     # Unset or empty leaves /seed open, which is meant for local development only.

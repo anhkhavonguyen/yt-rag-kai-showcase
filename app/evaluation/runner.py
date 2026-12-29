@@ -26,10 +26,13 @@ from ..core import observability, usage
 from ..data.default_documents import DEFAULT_DOCUMENTS
 from ..services.answer_checks import document_id
 from ..services.chunker import chunker
-from ..services.pipeline_config import DEFAULT_MAX_CONTEXT_BLOCKS, DEFAULT_TOP_K, PipelineConfig
+from ..services.llm import catalog
+from ..services.llm.base import QUOTA, use_gate
+from ..services.pipeline_config import DEFAULT_MAX_CONTEXT_BLOCKS, DEFAULT_MODEL, DEFAULT_TOP_K, PipelineConfig
 from . import metrics as deepeval_metrics
+from . import quotas
 from .dataset import Dataset, DatasetError, EvalCase, SelectionError, load_dataset, select
-from .judge import BudgetReached, JudgeRateLimited, RequestPacer, RunBudget, create_judge
+from .judge import BudgetReached, JudgeRateLimited, RequestPacer, RunBudget, RunGate, create_judge
 from .scoring import (
     EVALUATED,
     NOT_EVALUATED,
@@ -40,7 +43,6 @@ from .scoring import (
     check_budget,
     estimate,
     expected_document_hit,
-    quota_day_start,
     run_status,
     score_case,
     summarize,
@@ -92,6 +94,14 @@ class BudgetRefused(PreflightError):
     status = 409
 
 
+class ModelRefused(PreflightError):
+    status = 409
+
+
+class ProviderUnreachable(PreflightError):
+    status = 503
+
+
 # --- Requests and prepared runs ----------------------------------------------------------
 
 
@@ -108,8 +118,9 @@ class ExperimentLink:
 class RunRequest:
     """What to run. None means the default.
 
-    Only experiments set the last four: ordinary runs use the metrics and
-    thresholds from the settings, and the context limit of `/answer`.
+    Only experiments set the last five: ordinary runs use the metrics and
+    thresholds from the settings, and the context limit and the configured chat
+    model of `/answer`. `model` is a key of the model list.
     """
 
     case_ids: Optional[List[str]] = None
@@ -119,6 +130,7 @@ class RunRequest:
     include_reason: Optional[bool] = None
     note: Optional[str] = None
     max_context_blocks: Optional[int] = None
+    model: Optional[str] = None
     metrics: Optional[Sequence[str]] = None
     thresholds: Optional[Mapping[str, float]] = None
     experiment: Optional[ExperimentLink] = None
@@ -145,10 +157,12 @@ class PreparedRun:
     budget: Dict[str, Dict[str, int]] = field(default_factory=dict)
     max_context_blocks: int = DEFAULT_MAX_CONTEXT_BLOCKS
     experiment: Optional[ExperimentLink] = None
+    model: str = DEFAULT_MODEL
+    chat_quota: str = ""  # what the answers' requests are counted under
 
     @property
     def pipeline(self) -> PipelineConfig:
-        return PipelineConfig(top_k=self.top_k, max_context_blocks=self.max_context_blocks)
+        return PipelineConfig(top_k=self.top_k, max_context_blocks=self.max_context_blocks, model=self.model)
 
     @property
     def dataset_version(self) -> str:
@@ -254,6 +268,23 @@ def pipeline_snapshot(rag, settings, chunks: Sequence[Mapping[str, Any]]) -> Dic
     }
 
 
+def usable_model(key: str, settings, configured: Optional[str] = None) -> catalog.ModelSpec:
+    """The entry of a model that can be asked. Raises ModelRefused. Makes no request.
+
+    `configured` is the chat model the pipeline really has, for the entry `default`.
+    """
+    try:
+        spec = catalog.models(settings).get(key)
+    except catalog.CatalogError as exc:
+        raise ModelRefused(f"The model list is set wrongly: {exc}") from None
+    if spec is None:
+        raise ModelRefused(f"The model {key} isn't in the model list")
+    reason = catalog.unavailable_reason(spec, settings)
+    if reason:
+        raise ModelRefused(f"The model {key} can't be used: it {catalog.explain(reason, spec)}")
+    return spec.model_copy(update={"model": configured}) if key == DEFAULT_MODEL and configured else spec
+
+
 # --- Pre-flight ---------------------------------------------------------------------------------
 
 
@@ -282,6 +313,8 @@ async def preflight(request: RunRequest, *, store, rag, settings, trigger: str,
     if not CONTEXT_BLOCKS_MIN <= max_context_blocks <= CONTEXT_BLOCKS_MAX:
         raise SelectionRefused(f"the context limit must be between {CONTEXT_BLOCKS_MIN} and {CONTEXT_BLOCKS_MAX}")
 
+    usable_model(request.model or DEFAULT_MODEL, settings)
+
     if require_library and not deepeval_metrics.deepeval_installed():
         raise LibraryUnavailable(CLI_HINT)
     if not store.ready():
@@ -300,18 +333,24 @@ async def preflight(request: RunRequest, *, store, rag, settings, trigger: str,
     enabled = tuple(request.metrics) if request.metrics else settings.eval_metric_labels
     thresholds = dict(request.thresholds) if request.thresholds else settings.eval_thresholds(enabled)
     snapshot = pipeline_snapshot(rag, settings, chunks)
-    chat_model = snapshot["chat_model"]
-    run_estimate = estimate(cases, enabled, include_reason, chat_model, settings.openai_embed_model,
+    model = usable_model(request.model or DEFAULT_MODEL, settings, snapshot["chat_model"])
+    run_estimate = estimate(cases, enabled, include_reason, model.quota, settings.openai_embed_model,
                             settings.eval_judge_model, settings.eval_request_interval_seconds)
-    budgets = dict(settings.eval_daily_budgets)
-    used = store.requests_since(quota_day_start(now))
+    involved = list(dict.fromkeys([model.quota, settings.eval_judge_model]))
+    budgets = quotas.budgets(settings, involved)
     try:
-        check_budget(used, run_estimate.requests, budgets, dict.fromkeys([chat_model, settings.eval_judge_model]))
+        usage_today = await quotas.current_usage(store, now, involved, budgets, settings)
+        check_budget(usage_today.used, run_estimate.requests, budgets, involved, usage_today.notes)
+    except quotas.CountUnknown as exc:
+        raise ProviderUnreachable(str(exc)) from None
     except BudgetError as exc:
         raise BudgetRefused(str(exc)) from None
+    used = usage_today.used
 
     config = {
         **snapshot,
+        # The model that answers. `chat_model` above stays the configured one.
+        "answer_model": catalog.record(model, settings.temperature),
         "top_k": top_k,
         "max_context_blocks": max_context_blocks,
         "metrics": list(enabled),
@@ -326,6 +365,7 @@ async def preflight(request: RunRequest, *, store, rag, settings, trigger: str,
         thresholds=thresholds, estimate=run_estimate, used_today=used, budgets=budgets,
         config=config, note=request.note, budget=budget_status(used, budgets),
         max_context_blocks=max_context_blocks, experiment=request.experiment,
+        model=model.key, chat_quota=model.quota,
     )
 
 
@@ -398,10 +438,9 @@ async def _evaluate_case(prepared: PreparedRun, case: EvalCase, position: int, *
 
     Raises _Stop, with the case's partial result attached, when the run must end.
     """
-    chat_model = prepared.config["chat_model"]
     enabled = prepared.enabled
     try:
-        budget.reserve(chat_model)
+        budget.reserve(prepared.chat_quota)
     except BudgetReached as exc:
         raise _Stop(f"stopped early: daily budget reached for {exc.model}") from None
     await pacer.acquire()
@@ -413,17 +452,21 @@ async def _evaluate_case(prepared: PreparedRun, case: EvalCase, position: int, *
                   "dataset_version": prepared.dataset_version, **_experiment_tags(prepared.experiment)},
         )
         budget.record(prepared.config["embed_model"])
-        outcome = await rag.answer_with_passages(case.question, config=prepared.pipeline)
+        with use_gate(RunGate(budget, pacer)) as gate:
+            outcome = await rag.answer_with_passages(case.question, config=prepared.pipeline)
         response = outcome.response
         mode = response["debug"]["answer_mode"]
+        failure = response["debug"].get("failure")
         if mode in ("no_results", "error"):
-            budget.release(chat_model)  # the pipeline stopped before calling the chat model
+            budget.release(prepared.chat_quota)  # the pipeline stopped before calling the chat model
         store.heartbeat(prepared.id, budget.counts)
 
         applicable = applicable_metrics(case.answerable, enabled)
         scores: Dict[str, Any] = {label: {"applicable": False} for label in enabled if label not in applicable}
         judge_ms = None
         stop_reason = None
+        if failure == QUOTA:
+            stop_reason = f"stopped early: daily quota used up for {prepared.chat_quota}"
         if mode == "generated":
             started = time.monotonic()
             with observability.task("judge"):
@@ -444,9 +487,10 @@ async def _evaluate_case(prepared: PreparedRun, case: EvalCase, position: int, *
         if stop_reason:
             scored_status, passed, reason = NOT_EVALUATED, False, stop_reason
         else:
-            scored = score_case(mode, scores, applicable)
+            scored = score_case(mode, scores, applicable, failure)
             scored_status, passed, reason = scored.status, scored.passed, scored.reason
         hit = expected_document_hit(case.expected_documents, outcome.passages) if case.answerable else None
+        latency_ms = response["debug"].get("latency_ms")
         result = {
             **_case_snapshot(case, position),
             "answer": response["text"],
@@ -458,7 +502,8 @@ async def _evaluate_case(prepared: PreparedRun, case: EvalCase, position: int, *
             "status": scored_status,
             "passed": passed,
             "reason": reason,
-            "latency_ms": response["debug"].get("latency_ms"),
+            # Without the time spent waiting before a retry, which isn't the model's.
+            "latency_ms": None if latency_ms is None else max(latency_ms - gate.waited_ms, 0),
             "judge_ms": judge_ms,
             "usage": used.to_dict(),
         }

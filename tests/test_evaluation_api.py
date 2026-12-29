@@ -224,6 +224,30 @@ def test_the_list_has_runs_progress_dataset_and_budget(client, fake_store):
     assert body["defaults"]["metrics"] == ["faithfulness", "contextual_recall"]
 
 
+def test_openrouters_free_models_have_a_budget_once_their_key_is_set(client, fake_store, monkeypatch):
+    seeded_run(fake_store, requests={CHAT: 2, "openrouter:free": 5})
+    before = client.get(URL, headers=bearer()).json()["budget"]
+    monkeypatch.setattr(app.main.settings, "openrouter_api_key", "openrouter-key")
+
+    response = client.get(URL, headers=bearer())  # reading from OpenRouter would fail the test
+
+    assert before == {CHAT: {"used": 2, "limit": 100}, JUDGE: {"used": 0, "limit": 400}}
+    assert response.json()["budget"] == {**before, "openrouter:free": {"used": 5, "limit": 45}}
+    assert "openrouter-key" not in response.text
+
+
+def test_runs_from_before_the_model_list_are_returned_as_stored(client, fake_store):
+    old = seeded_run(fake_store)
+    fake_store.add_result(old, {"case_id": "rates", "position": 0, "status": "not_evaluated",
+                                "reason": "model unavailable (extractive answer)"}, {CHAT: 1})
+
+    listed = client.get(URL, headers=bearer()).json()["runs"][0]
+    detail = client.get(f"{URL}/{old}", headers=bearer()).json()
+
+    assert listed["config"] == detail["config"] == {"chat_model": CHAT}
+    assert detail["results"][0]["reason"] == "model unavailable (extractive answer)"
+
+
 def test_the_list_limit_is_capped_at_100(client, fake_store):
     for _ in range(105):
         seeded_run(fake_store)

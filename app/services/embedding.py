@@ -104,7 +104,7 @@ class EmbeddingService:
             return embeddings
 
         except Exception as e:
-            logger.error(f"Failed to generate embeddings: {type(e).__name__}: {e}")
+            logger.error(f"Failed to generate embeddings: {observability.error_label(e)}")
             raise
     
     async def embed_query(self, query: str) -> List[float]:

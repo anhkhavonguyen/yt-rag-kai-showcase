@@ -132,3 +132,51 @@ def test_the_form_warns_in_the_servers_words():
     parts = re.findall(r"'([^']*)'", rule)
 
     assert "A and B" + "".join(part for part in parts if "same passages" in part or "context limit" in part) == warning
+
+
+# --- Comparing models -----------------------------------------------------------------------------
+
+
+def function(name):
+    """The source of one of the page's functions."""
+    return PAGE.split(f"function {name}(")[1].split("\n        function ")[0].split("\n        async function ")[0]
+
+
+def test_named_choices_are_a_list_that_shows_why_one_cant_be_used():
+    choices = function("choiceList")
+
+    assert "el('select'" in choices and "'aria-label': parameter.label + ' of ' + configuration.key" in choices
+    assert "disabled: !choice.available" in choices and "' — ' + choice.reason" in choices
+    assert "...state.list.choices.map((parameter) => el('td', {}, [choiceList(parameter, configuration)]))" in PAGE
+
+
+def test_a_template_without_enough_models_cant_be_chosen_and_says_why():
+    form = function("openForm")
+
+    assert "disabled: !item.configurations.length" in form
+    assert "$('templateNote').textContent" in form and PAGE.count('id="templateNote"') == 1
+
+
+def test_a_batch_asks_for_reasons_only_when_the_box_is_ticked():
+    assert re.search(r'<input type="checkbox" id="withReasons">', PAGE)
+    assert "if ($('withReasons').checked) request.include_reason = true;" in function("planBatch")
+
+
+def test_every_quota_is_shown_with_its_own_reset():
+    assert "when(list.budget_resets[quota])" in function("renderActions")
+    assert "when(plan.budget_resets[model])" in function("planBatch")
+
+
+def test_failed_cases_show_metric_both_values_and_reason():
+    assert PAGE.count('id="failed"') == PAGE.count('id="failedSection"') == 1
+    item = function("failedCase")
+    assert "score(m.score) + ', threshold ' + score(m.threshold)" in item and "m.reason" in item
+    assert "'Not evaluated'" in item and "item.reason" in item
+
+
+def test_the_comparison_names_provider_model_and_what_was_served():
+    table = function("renderComparison")
+
+    assert "'Answered by'" in table and "model.provider" in table and "'served by '" in table
+    assert "'Model of ' + key" in function("renderControlled")
+    assert "A free model is shown with the price of its paid version." in PAGE
