@@ -173,6 +173,8 @@ The admin **AI Evaluation** page (`/admin/evaluation`) scores answers with model
 
    A run is refused before any request if it would go over a model's budget for the day (which resets at midnight Pacific), and stops if it reaches one. Every chat or judge model a run uses needs an entry.
 
+   Runs are answered by `gemini-3.5-flash`, so they stop for the day after 10 requests. To evaluate another free model instead, add `EVAL_CHAT_MODEL` with `gemini-3.5-flash-lite`, or with `gemma-4-31b` or `nemotron-3.5-super-vl` and an [OpenRouter key](#8-optional-openrouter-free-models). Visitors aren't affected.
+
 ### Free-plan rules
 
 - **Render stays one free web service.** Evaluation adds no worker, cron job, disk or second service, none of which Render offers for free, and never needs a plan upgrade.

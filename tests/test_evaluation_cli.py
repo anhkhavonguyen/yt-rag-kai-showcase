@@ -5,6 +5,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.evaluation import __main__ as cli
 from app.evaluation.store import utc_now
+from app.services.llm import openrouter
 from test_evaluation_runner import ROWS, FakeBackend, eval_settings, seed_defaults
 
 CHAT = "test-chat-model"
@@ -81,6 +82,21 @@ def test_the_estimate_lists_requests_per_model_and_budget_use(pipeline, fake_sto
     assert f"{CHAT}" in out and "today: 0 used, 94 left after this run (budget 100)" in out
     assert "test-embed-model" in out and "(not budgeted)" in out
     assert JUDGE in out and "377 left after this run (budget 400)" in out
+
+
+def test_the_estimate_names_who_answers_and_who_judges(pipeline, fake_store, monkeypatch, capsys):
+    async def left_today(key):
+        return openrouter.FreeRequests(used=0, limit=50, remaining=50)
+
+    monkeypatch.setattr(openrouter, "free_requests", left_today)
+    run(["--tag", "smoke"], fake_store, pipeline, answer="n")
+    run(["--tag", "smoke"], fake_store, pipeline, answer="n",
+        settings=eval_settings(eval_chat_model="nemotron-3.5-super-vl", openrouter_api_key="k"))
+
+    out = capsys.readouterr().out
+    assert f"Answered by {CHAT} (configured), judged by {JUDGE}" in out
+    assert f"Answered by Nemotron 3.5 Super VL (OpenRouter, free), judged by {JUDGE}\nEstimated requests: 35" in out
+    assert "39 left after this run (budget 45)" in out
 
 
 def test_answering_no_exits_1_and_creates_no_run(pipeline, fake_store, fake_chat, capsys):

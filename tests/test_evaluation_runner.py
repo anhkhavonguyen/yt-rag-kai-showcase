@@ -701,6 +701,47 @@ def test_a_model_without_its_key_is_refused(openrouter_api, pipeline, fake_store
         prepare(RunRequest(tags=["smoke"], model=GEMMA), fake_store, pipeline, eval_settings(openrouter_api_key=""))
 
 
+def test_the_setting_names_who_answers_an_ordinary_run(openrouter_api, pipeline, fake_store, fake_chat):
+    """Nemotron can be evaluated on a day when the configured model has nothing left."""
+    fake_store.create_run({"id": "earlier", "status": "completed", "trigger": "cli",
+                           "started_at": utc_now().isoformat(), "requests": {CHAT: 100}})
+    with pytest.raises(runner.BudgetRefused):
+        prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, with_key())
+
+    prepared, status, run, _ = run_model(openrouter_api, RunRequest(tags=["smoke"]), fake_store, pipeline,
+                                         with_key(eval_chat_model=NEMOTRON))
+
+    assert status == "completed" and run["summary"]["counts"]["evaluated"] == 6
+    assert {request["model"] for request in openrouter_api.requests} == {"nvidia/nemotron-3.5-super-vl:free"}
+    assert prepared.describe()["answered_by"] == "Nemotron 3.5 Super VL (OpenRouter, free)"
+    assert (run["requests"][FREE], run["requests"].get(CHAT, 0)) == (6, 0)
+    assert (run["config"]["answer_model"]["key"], run["config"]["chat_model"]) == (NEMOTRON, CHAT)
+    assert run["config"]["judge_model"] == JUDGE and fake_chat.calls == []
+
+
+def test_a_model_in_the_request_comes_before_the_setting(openrouter_api, pipeline, fake_store):
+    settings = with_key(eval_chat_model=NEMOTRON)
+
+    assert prepare(RunRequest(tags=["smoke"], model=GEMMA), fake_store, pipeline, settings).model == GEMMA
+    link = runner.ExperimentLink("e1", "A", 1)
+    assert prepare(RunRequest(tags=["smoke"], experiment=link), fake_store, pipeline, settings).model == "default"
+
+
+@pytest.mark.parametrize("value, key, message", [
+    ("nvidia", "openrouter-key", "The model nvidia isn't in the model list: default, gemini-3.5-flash-lite, gemma-4-31b"),
+    (NEMOTRON, "", "The model nemotron-3.5-super-vl can't be used: it needs a key: set OPENROUTER_API_KEY"),
+])
+def test_a_setting_that_cant_be_used_refuses_the_run_and_says_why(openrouter_api, pipeline, fake_store, fake_embedding,
+                                                                  value, key, message):
+    settings = eval_settings(eval_chat_model=value, openrouter_api_key=key)
+
+    with pytest.raises(runner.ModelRefused) as refused_run:
+        prepare(RunRequest(tags=["smoke"]), fake_store, pipeline, settings)
+
+    assert str(refused_run.value).startswith(f"EVAL_CHAT_MODEL can't be used. {message}")
+    assert fake_store.calls == [] and fake_embedding.embedded_texts == [] and openrouter_api.requests == []
+
+
 # --- Budgets: OpenRouter's free models share one, with its own day and its own count
 
 

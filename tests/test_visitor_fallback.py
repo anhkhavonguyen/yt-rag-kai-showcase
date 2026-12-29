@@ -117,6 +117,25 @@ def test_the_configured_model_answers_with_one_request(world, client):
     assert body["text"].startswith(f"{FLASH} says")
 
 
+@pytest.mark.parametrize("value", ["nemotron-3.5-super-vl", "nvidia"])  # usable, and a wrong key
+def test_the_model_of_evaluation_runs_never_answers_visitors_or_stops_the_start(world, client, monkeypatch, value):
+    async def nothing(*args, **kwargs):
+        return None
+
+    for name in ("connect", "initialize_schema", "disconnect"):
+        monkeypatch.setattr(app.main.db, name, nothing)
+    monkeypatch.setattr(world.settings, "eval_chat_model", value)
+
+    async def start():
+        async with app.main.lifespan(app.main.app):
+            pass
+
+    asyncio.run(start())
+    visit(client)
+
+    assert world.asked == [FLASH]
+
+
 def test_a_model_in_a_public_request_changes_nothing(world, client):
     visit(client, model="gemma-4-31b")
 

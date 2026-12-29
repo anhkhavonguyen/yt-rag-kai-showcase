@@ -6,7 +6,7 @@
 Runs the same checks, pipeline, storage and scoring as the admin "AI Evaluation"
 page, records the run as started from the CLI, and prints a per-case table.
 Needs the app's settings in .env (Gemini and Supabase keys), sql/eval_schema.sql
-applied, and a seeded knowledge base. Settings such as OPENAI_CHAT_MODEL or
+applied, and a seeded knowledge base. Settings such as EVAL_CHAT_MODEL or
 EVAL_METRICS can be changed for one run in the environment.
 
 Exit status: 0 every case passed, 2 any case failed or wasn't evaluated, 1 the
@@ -82,7 +82,9 @@ def print_estimate(prepared) -> None:
     reasons = "on" if prepared.include_reason else "off"
     print(f"Evaluation of {len(prepared.cases)} case(s), top_k {prepared.top_k}, "
           f"metrics {', '.join(prepared.enabled)}, reasons {reasons}")
-    print(f"Estimated Gemini requests: {estimate.total} (about {estimate.minutes:g} min)")
+    print(f"Answered by {prepared.config['answer_model']['label']}, judged by {prepared.config['judge_model']}")
+    provider = "" if any(name.startswith("openrouter:") for name in estimate.requests) else "Gemini "
+    print(f"Estimated {provider}requests: {estimate.total} (about {estimate.minutes:g} min)")
     for model, count in estimate.requests.items():
         if model in prepared.budgets:
             used, limit = prepared.used_today.get(model, 0), prepared.budgets[model]

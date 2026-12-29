@@ -117,6 +117,9 @@ class Settings(BaseSettings):
     # web app and by `python -m app.evaluation`. Defaults fit Gemini's free tier.
     # The judge: the lowest-cost Gemini model, with its own quota.
     eval_judge_model: str = Field(default="gemini-3.5-flash-lite")
+    # Who answers the cases of ordinary runs: a key of the model list, checked when a
+    # run starts. "default" is the configured chat model. Never affects visitors or experiments.
+    eval_chat_model: str = Field(default="default")
     # Metrics to score, comma-separated; must include faithfulness.
     eval_metrics: str = Field(default="faithfulness,contextual_recall")
     eval_threshold_faithfulness: float = Field(default=0.8, ge=0, le=1)
@@ -140,6 +143,11 @@ class Settings(BaseSettings):
         if not value:
             raise ValueError("EVAL_JUDGE_MODEL must name a model")
         return value
+
+    @field_validator("eval_chat_model")
+    @classmethod
+    def _default_chat_model_when_empty(cls, value: str) -> str:
+        return value.strip() or "default"
 
     @field_validator("eval_metrics")
     @classmethod

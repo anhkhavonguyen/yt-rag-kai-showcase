@@ -12,7 +12,7 @@ from app.services.llm import catalog, registry
 from conftest import PLACEHOLDER_SETTINGS
 
 ROOT = Path(__file__).resolve().parents[1]
-NEW_SETTINGS = ("OPENROUTER_API_KEY", "OPENROUTER_ALLOW_PAID", "LLM_MODELS", "CHAT_FALLBACK_MODELS")
+NEW_SETTINGS = ("OPENROUTER_API_KEY", "OPENROUTER_ALLOW_PAID", "LLM_MODELS", "CHAT_FALLBACK_MODELS", "EVAL_CHAT_MODEL")
 
 
 def blueprint() -> dict:
@@ -40,7 +40,7 @@ def test_the_openrouter_key_is_an_optional_secret_and_the_service_stays_free():
 
     assert declared["OPENROUTER_API_KEY"] == "sync: false"
     # The app's default applies, and a sync can't overwrite what the owner sets.
-    assert not {"CHAT_FALLBACK_MODELS", "OPENROUTER_ALLOW_PAID", "LLM_MODELS"} & set(declared)
+    assert not {"CHAT_FALLBACK_MODELS", "OPENROUTER_ALLOW_PAID", "LLM_MODELS", "EVAL_CHAT_MODEL"} & set(declared)
     text = (ROOT / "render.yaml").read_text(encoding="utf-8")
     assert re.findall(r"^\s+plan: (\w+)", text, re.M) == ["free"]
     assert text.count("- type:") == 1

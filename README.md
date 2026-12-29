@@ -630,6 +630,7 @@ All optional; the defaults fit Gemini's free tier. Set them in `.env` for the CL
 | Variable | Default | Meaning |
 |---|---|---|
 | `EVAL_JUDGE_MODEL` | `gemini-3.5-flash-lite` | The judge model |
+| `EVAL_CHAT_MODEL` | `default` | Who answers the cases: a key of the [model list](#chat-models). `default` is the configured chat model |
 | `EVAL_METRICS` | `faithfulness,contextual_recall` | Metrics to score; must include `faithfulness` |
 | `EVAL_THRESHOLD_FAITHFULNESS` | `0.8` | Pass threshold, 0 to 1. Stricter than DeepEval's 0.5, because an invented fact is the costliest failure |
 | `EVAL_THRESHOLD_CONTEXTUAL_RECALL` | `0.7` | Pass threshold |
@@ -686,17 +687,25 @@ python -m app.evaluation --tag smoke --yes           # skip the confirmation
 
 The CLI prints the estimate, one line per case (`PASS`, `FAIL`, `ERROR`, or `N/E` for not evaluated), the summary, the requests made, and the run ID. Exit status: `0` every case passed, `2` any case failed or wasn't evaluated, `1` the run couldn't start, failed, or was interrupted (Ctrl-C marks it interrupted).
 
-**Try a cheaper chat model.** Settings can be changed for one CLI run in the environment. For example, to evaluate the chat model on Flash-Lite, whose free quota is much larger:
+**Evaluate another chat model.** Set `EVAL_CHAT_MODEL` to a key of the [model list](#chat-models). In Render's Environment tab it applies to runs from the page, in `.env` to runs from the command line. For a single run, set it in the environment:
 
 ```bash
-OPENAI_CHAT_MODEL=gemini-3.5-flash-lite python -m app.evaluation
+EVAL_CHAT_MODEL=nemotron-3.5-super-vl python -m app.evaluation --tag smoke
 ```
 
-The run records the model it used, so the dashboard's comparison shows the change. That model needs an entry in `EVAL_DAILY_BUDGETS`, like any model a run calls. When the judge and the chat model are the same, the dashboard warns that the judge graded its own model's answers.
+| Value | Its answers count toward | Needs |
+|---|---|---|
+| `default` | The configured chat model's budget, 10 a day for `gemini-3.5-flash` | |
+| `gemini-3.5-flash-lite` | 400 a day, shared with the judge | |
+| `gemma-4-31b`, `nemotron-3.5-super-vl` | OpenRouter's free models, 45 a day together | [`OPENROUTER_API_KEY`](DEPLOYMENT.md#8-optional-openrouter-free-models) |
+
+It changes only who answers the cases of evaluation runs. Visitors get the configured chat model as before, the judge stays the same, and experiments name their own models. A wrong key doesn't affect the application: the run is refused, and the message lists the keys.
+
+The run records the model it used, so the dashboard's comparison shows the change. To compare models with fixed rules, use the [AI Experiment Lab](#compare-chat-models). When the judge and the chat model are the same, the dashboard warns that the judge graded its own model's answers.
 
 **When the server can't run evaluations.** DeepEval goes into the Render image only if it fits the free instance's 512 MB. If it doesn't, the dashboard still shows every run, and its Run controls are replaced by the CLI command.
 
-**What a run does.** Each case is answered by the same pipeline as `/answer`: the same retrieval, prompt and chat model, with the same live answer checks. There are two differences. When the chat model fails, no [fallback model](#fallback-for-visitors) is asked, so every score belongs to the model the run names. And the run also keeps every passage the model was given, which faithfulness and contextual recall need. Cases are evaluated one at a time, at least `EVAL_REQUEST_INTERVAL_SECONDS` apart, and each result is stored as soon as it's ready. Nothing is judged on visitors' questions.
+**What a run does.** Each case is answered by the same pipeline as `/answer`: the same retrieval and prompt, with the same live answer checks, and the same chat model unless `EVAL_CHAT_MODEL` names another. There are two more differences. When the chat model fails, no [fallback model](#fallback-for-visitors) is asked, so every score belongs to the model the run names. And the run also keeps every passage the model was given, which faithfulness and contextual recall need. Cases are evaluated one at a time, at least `EVAL_REQUEST_INTERVAL_SECONDS` apart, and each result is stored as soon as it's ready. Nothing is judged on visitors' questions.
 
 **When a run stops early.** It finishes as `partial`, and the remaining cases are recorded as not evaluated with the reason:
 - `stopped early: daily budget reached for <model>`: a model's daily budget ran out;

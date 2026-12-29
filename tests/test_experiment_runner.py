@@ -479,6 +479,16 @@ def test_each_configuration_is_answered_by_its_own_model(models_lab):
     assert api.requests[0]["messages"] == api.requests[2]["messages"]
 
 
+def test_the_setting_for_evaluation_runs_doesnt_change_an_experiment(models_lab):
+    lab = with_models(models_lab.lab, eval_chat_model=NEMOTRON)  # noqa: F811
+    experiment = compare_models(lab, None, GEMMA)
+
+    batch, outcome = run_batch(lab, experiment, max_cases=1)
+
+    assert outcome == "completed" and FREE in batch.prepared.plan.estimate.requests
+    assert [run["config"]["answer_model"]["model"] for run in lab.experiments.runs(experiment["id"])] == [CHAT, GEMMA_ID]
+
+
 def test_an_experiment_with_models_is_a_draft_until_a_batch_is_started(models_lab):
     lab, api = models_lab.lab, models_lab.api  # noqa: F811
 
