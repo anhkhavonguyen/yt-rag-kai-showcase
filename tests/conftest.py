@@ -7,6 +7,7 @@ anything under `app` is imported. Environment variables take precedence over a
 developer's local `.env`, so real credentials are never used by the tests.
 """
 
+import importlib
 import os
 
 PLACEHOLDER_SETTINGS = {
@@ -44,6 +45,7 @@ PLACEHOLDER_SETTINGS = {
 # Direct assignment (not setdefault): overwrite anything already in the shell.
 os.environ.update(PLACEHOLDER_SETTINGS)
 
+import openai  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -55,6 +57,21 @@ from app.services.chat import ChatUnavailableError, chat_service  # noqa: E402
 from app.services.embedding import embedding_service  # noqa: E402
 from app.services.llm import openai_compatible, openrouter  # noqa: E402
 from app.services.rag import rag_service  # noqa: E402
+
+
+# The HTTP library of the installed OpenAI SDK: httpx, or a successor with the same interface.
+sdk_http = importlib.import_module(openai.DefaultHttpxClient.__mro__[1].__module__.split(".")[0])
+SDK_REQUEST = sdk_http.Request("POST", "https://example.invalid/chat/completions")
+
+
+def sdk_status_error(status, text, headers=None, body=None):
+    """The OpenAI SDK's exception for a response with this status, as its client raises it.
+
+    Made from a real request and response, because newer SDK versions read both.
+    """
+    client = openai.OpenAI(api_key="x", base_url="https://example.invalid")
+    response = sdk_http.Response(status, headers=headers, request=SDK_REQUEST)
+    return client._make_status_error(text, body=body or {"message": text}, response=response)
 
 
 class _ForbiddenClient:

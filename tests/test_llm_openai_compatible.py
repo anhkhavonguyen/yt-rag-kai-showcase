@@ -17,6 +17,7 @@ from app.core import usage
 from app.core.config import Settings
 from app.services.llm import base, openai_compatible, registry
 from app.services.llm.openai_compatible import classify
+from conftest import SDK_REQUEST, sdk_status_error
 
 SECRET = "SECRET-xyz question about Kai"
 MESSAGES = [{"role": "system", "content": "Rules."}, {"role": "user", "content": SECRET}]
@@ -43,9 +44,7 @@ def reply(text="Kai is a Team Lead.", used=(800, 90), finish="stop", calls=None,
 
 def http_error(status, headers=None, body=None):
     """The SDK's exception for a response, as its client would raise it."""
-    client = openai.OpenAI(api_key="x", base_url="https://example.invalid")
-    sdk_response = SimpleNamespace(status_code=status, headers=headers or {}, request=None)
-    error = client._make_status_error(SECRET, body=body or {"message": SECRET}, response=sdk_response)
+    error = sdk_status_error(status, SECRET, headers, body)
     assert error.status_code == status
     return error
 
@@ -94,12 +93,12 @@ def ask(key="gemma-4-31b", options=base.GenerateOptions(), **changes):
     (http_error(429, {"X-RateLimit-Reset": str(int((NOW + 5 * 3600) * 1000))}), "quota", None),
     (http_error(402), "quota", None),
     (http_error(408), "timeout", None),
-    (openai.APITimeoutError(request=None), "timeout", None),
+    (openai.APITimeoutError(request=SDK_REQUEST), "timeout", None),
     (TimeoutError(), "timeout", None),
     (http_error(502), "unavailable", 20),
     (http_error(503, {"Retry-After": "7"}), "unavailable", 7),
     (http_error(503, {"Retry-After": "300"}), "unavailable", None),
-    (openai.APIConnectionError(request=None), "unavailable", 20),
+    (openai.APIConnectionError(request=SDK_REQUEST), "unavailable", 20),
     (http_error(404), "unavailable", None),
     (http_error(400), "error", None),
     (http_error(403), "error", None),

@@ -24,7 +24,7 @@ from app.services.chat import ChatUnavailableError, chat_service
 from app.services.chunker import chunker
 from app.services.llm import openai_compatible, openrouter
 from app.services.llm.openrouter import CheckFailed, FreeRequests
-from conftest import FakeRecorder
+from conftest import SDK_REQUEST, FakeRecorder, sdk_status_error
 
 CHAT = "test-chat-model"
 JUDGE = "gemini-3.5-flash-lite"
@@ -621,9 +621,7 @@ def openrouter_api(pipeline, monkeypatch):
 
 def refused(status, **headers):
     """The SDK's exception for a response with this status."""
-    client = openai.OpenAI(api_key="x", base_url="https://example.invalid")
-    return client._make_status_error(NO_ANSWER, body={"message": NO_ANSWER}, response=SimpleNamespace(
-        status_code=status, headers={name.replace("_", "-"): value for name, value in headers.items()}, request=None))
+    return sdk_status_error(status, NO_ANSWER, {name.replace("_", "-"): value for name, value in headers.items()})
 
 
 def with_key(**overrides):
@@ -820,7 +818,7 @@ def test_a_used_up_quota_ends_the_run_at_once(openrouter_api, pipeline, fake_sto
 
 
 def test_the_kind_of_failure_is_the_cases_reason(openrouter_api, pipeline, fake_store):
-    openrouter_api.replies = [openai.APITimeoutError(request=None), "Kai is a Team Lead."]
+    openrouter_api.replies = [openai.APITimeoutError(request=SDK_REQUEST), "Kai is a Team Lead."]
 
     _, status, run, _ = run_model(openrouter_api, RunRequest(case_ids=["who-is-kai", "rates"], model=GEMMA),
                                   fake_store, pipeline)

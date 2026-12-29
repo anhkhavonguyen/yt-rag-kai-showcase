@@ -4,7 +4,6 @@ The real SDK client runs on a fake transport, so nothing reaches the network.
 """
 
 import asyncio
-import importlib
 import time
 from types import SimpleNamespace
 
@@ -16,9 +15,8 @@ from app.core.config import get_settings
 from app.services import chat
 from app.services.chat import SYSTEM_PROMPT, ChatService, ChatUnavailableError, build_messages
 from app.services.llm import base
+from conftest import sdk_http
 
-# The HTTP library of the installed SDK: httpx, or a successor with the same interface.
-sdk_http = importlib.import_module(openai.DefaultHttpxClient.__mro__[1].__module__.split(".")[0])
 DefaultHttpxClient = openai.DefaultHttpxClient
 CONTEXT = [{"chunk_id": "kai_overview_v1#1", "text": "Kai is a Team Lead."},
            {"chunk_id": "kai_expertise_v1#1", "text": "Kai builds AI apps."}]
