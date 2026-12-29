@@ -36,6 +36,15 @@ _NOT_GENERATED_REASONS = {
     "no_results": "no passages retrieved",
     "error": "retrieval failed",
 }
+# Why a chat model gave no answer, by the kind of its failure (app/services/llm/base.py).
+_FAILURE_REASONS = {
+    "not_configured": "the model isn't set up, or its key was refused",
+    "busy": "the model was busy",
+    "quota": "the model's daily quota was used up",
+    "timeout": "the model reached its time limit",
+    "unavailable": "the model was unavailable",
+    "error": "the model gave no usable answer",
+}
 
 
 # --- Metrics and the pass rule ------------------------------------------------------
@@ -68,13 +77,17 @@ class CaseScore:
     reason: Optional[str] = None
 
 
-def score_case(answer_mode: str, scores: Mapping[str, Mapping[str, Any]], applicable: Sequence[str]) -> CaseScore:
+def score_case(answer_mode: str, scores: Mapping[str, Mapping[str, Any]], applicable: Sequence[str],
+               failure: Optional[str] = None) -> CaseScore:
     """Status and pass/fail of one case.
 
     `scores` maps each applicable metric to {score, threshold, passed, reason}
     or {error}. A case passes only when its answer was generated and every
-    applicable metric scored at or above its threshold.
+    applicable metric scored at or above its threshold. `failure` is the kind of
+    failure that left the case without an answer.
     """
+    if answer_mode == "extractive" and failure in _FAILURE_REASONS:
+        return CaseScore(status=NOT_EVALUATED, passed=False, reason=f"{failure}: {_FAILURE_REASONS[failure]}")
     if answer_mode != "generated":
         reason = _NOT_GENERATED_REASONS.get(answer_mode, f"answer mode {answer_mode}")
         return CaseScore(status=NOT_EVALUATED, passed=False, reason=reason)
@@ -177,7 +190,7 @@ def estimate(
     judge_model: str,
     interval_s: float,
 ) -> Estimate:
-    """Requests a run makes, per model and in total, and its minimum duration.
+    """Requests a run makes, per quota (a Gemini model's name) and in total, and its minimum duration.
 
     Each case makes 1 embedding and 1 chat request, plus the judge requests of
     its applicable metrics. Minutes are total requests × interval / 60.
@@ -192,6 +205,18 @@ def estimate(
     return Estimate(requests=requests, by_role=by_role, total=total, minutes=round(total * interval_s / 60, 1))
 
 
+def add_estimates(estimates: Iterable[Estimate], interval_s: float) -> Estimate:
+    """One estimate for several runs in a row."""
+    requests: Dict[str, int] = {}
+    by_role = {"chat": 0, "embedding": 0, "judge": 0}
+    for one in estimates:
+        for total, part in ((requests, one.requests), (by_role, one.by_role)):
+            for name, count in part.items():
+                total[name] = total.get(name, 0) + count
+    total = sum(by_role.values())
+    return Estimate(requests=requests, by_role=by_role, total=total, minutes=round(total * interval_s / 60, 1))
+
+
 class BudgetError(ValueError):
     """A run would go over, or has no, daily budget for a model it calls."""
 
@@ -201,17 +226,20 @@ def check_budget(
     needed: Mapping[str, int],
     budgets: Mapping[str, int],
     models: Iterable[str],
+    notes: Optional[Mapping[str, str]] = None,
 ) -> None:
     """Refuse a run that a daily budget doesn't allow. Raises BudgetError.
 
-    `models` are the chat and judge models; embedding requests aren't budgeted.
+    `models` are the quotas of the chat and judge models (see quotas.py);
+    embedding requests aren't budgeted. `notes` explain a number of `used`.
     """
     for model in dict.fromkeys(models):
         if model not in budgets:
             raise BudgetError(f"no daily budget for {model}; add it to EVAL_DAILY_BUDGETS")
         already, wanted, limit = used.get(model, 0), needed.get(model, 0), budgets[model]
         if already + wanted > limit:
-            raise BudgetError(f"{model}: {already} used today + {wanted} needed > budget {limit}")
+            note = f" ({notes[model]})" if notes and model in notes else ""
+            raise BudgetError(f"{model}: {already} used today + {wanted} needed > budget {limit}{note}")
 
 
 def budget_status(used: Mapping[str, int], budgets: Mapping[str, int]) -> Dict[str, Dict[str, int]]:

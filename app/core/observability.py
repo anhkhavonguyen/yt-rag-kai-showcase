@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_SITE = "datadoghq.com"
 _GEMINI_HOST = "generativelanguage.googleapis.com"
 _OPENAI_HOST = "api.openai.com"
+_OPENROUTER_HOST = "openrouter.ai"
 
 # Input/output keys whose string values are labels, not visitor or document
 # text, so they are kept when text capture is off: message roles, chunk IDs,
@@ -274,6 +275,15 @@ def http_status_of(error: BaseException) -> Optional[int]:
     return status if isinstance(status, int) else None
 
 
+def error_label(error: BaseException) -> str:
+    """An error for logs and responses: its type and HTTP status, such as "RateLimitError (HTTP 429)".
+
+    Never its message, which can repeat a question, a passage or account details.
+    """
+    status = http_status_of(error)
+    return f"{type(error).__name__} (HTTP {status})" if status else type(error).__name__
+
+
 @contextmanager
 def _span(kind: str, name: str, model: Optional[str] = None, provider: Optional[str] = None) -> Iterator[Any]:
     recorder = _recorder
@@ -340,7 +350,7 @@ def flush() -> None:
 
 
 def provider_label(base_url: Optional[str], ai_provider: str = "openai") -> str:
-    """Model provider shown in traces: google, openai, anthropic or custom."""
+    """Model provider shown in traces: google, openai, openrouter, anthropic or custom."""
     if ai_provider == "anthropic":
         return "anthropic"
     try:
@@ -351,6 +361,8 @@ def provider_label(base_url: Optional[str], ai_provider: str = "openai") -> str:
         return "openai"
     if host == _GEMINI_HOST:
         return "google"
+    if host == _OPENROUTER_HOST:
+        return "openrouter"
     return "custom"
 
 

@@ -7,8 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.evaluation import scoring
+from app.evaluation import quotas, scoring
 from app.evaluation.dataset import SMOKE_TAG, load_dataset
+from app.services.llm.base import FAILURE_KINDS
 
 DEFAULT = ("faithfulness", "contextual_recall")
 ALL_FOUR = ("faithfulness", "contextual_recall", "answer_relevancy", "contextual_precision")
@@ -252,6 +253,79 @@ def test_quota_day_starts_at_midnight_pacific(now, midnight_utc):
     start = scoring.quota_day_start(datetime.fromisoformat(now))
 
     assert start.astimezone(timezone.utc) == datetime.fromisoformat(midnight_utc)
+
+
+# --- Quotas: a name, its own day, its budget (app/evaluation/quotas.py) -------------------------
+
+
+FREE = "openrouter:free"
+PRO = "gemini-3.5-flash"
+
+
+class Counts:
+    """A store that knows when requests were made, and notes which days it was asked for."""
+
+    def __init__(self, *made):
+        self.made = [(datetime.fromisoformat(at), requests) for at, requests in made]
+        self.asked = []
+
+    def requests_since(self, start):
+        self.asked.append(start.astimezone(timezone.utc).isoformat())
+        totals = {}
+        for at, requests in self.made:
+            if at >= start:
+                for name, count in requests.items():
+                    totals[name] = totals.get(name, 0) + count
+        return totals
+
+
+def test_each_quota_is_full_again_at_its_own_providers_midnight():
+    now = datetime.fromisoformat("2026-12-30T02:00:00+00:00")  # 18:00 on 29 December in California
+    store = Counts(("2026-12-29T20:00:00+00:00", {PRO: 10, FREE: 45}))
+
+    assert quotas.used_today(store, now, [PRO, FREE]) == {PRO: 10}
+    assert quotas.next_reset(PRO, now).isoformat() == "2026-12-30T08:00:00+00:00"
+    assert quotas.next_reset(FREE, now).isoformat() == "2026-12-31T00:00:00+00:00"
+
+
+def test_openrouters_requests_before_pacific_midnight_still_count_on_its_own_day():
+    now = datetime.fromisoformat("2026-12-30T09:00:00+00:00")  # both days have begun
+    store = Counts(("2026-12-30T01:00:00+00:00", {PRO: 4, FREE: 7}), ("2026-12-30T08:30:00+00:00", {PRO: 1, FREE: 2}))
+
+    assert quotas.used_today(store, now, [PRO, FREE]) == {PRO: 1, FREE: 9}
+
+
+def test_the_utc_day_is_read_only_when_an_openrouter_model_is_involved():
+    now = datetime.fromisoformat("2026-12-30T09:00:00+00:00")
+    store = Counts(("2026-12-30T08:30:00+00:00", {PRO: 1}))
+
+    assert quotas.used_today(store, now, [PRO]) == {PRO: 1}
+    assert store.asked == ["2026-12-30T08:00:00+00:00"]
+
+
+def test_openrouters_free_models_have_a_budget_without_any_setting():
+    settings = SimpleNamespace(eval_daily_budgets={PRO: 10})
+
+    assert quotas.budgets(settings, [PRO]) == {PRO: 10}
+    assert quotas.budgets(settings, [PRO, FREE]) == {PRO: 10, FREE: 45}
+    assert quotas.budgets(SimpleNamespace(eval_daily_budgets={FREE: 20}), [FREE]) == {FREE: 20}
+    assert settings.eval_daily_budgets == {PRO: 10}
+
+
+@pytest.mark.parametrize("failure, reason", [
+    ("timeout", "timeout: the model reached its time limit"),
+    ("busy", "busy: the model was busy"),
+    ("quota", "quota: the model's daily quota was used up"),
+    (None, "model unavailable (extractive answer)"),
+])
+def test_a_case_without_an_answer_says_what_kind_of_failure_it_was(failure, reason):
+    result = scoring.score_case("extractive", {}, ["faithfulness"], failure)
+
+    assert (result.status, result.passed, result.reason) == ("not_evaluated", False, reason)
+
+
+def test_every_kind_of_failure_has_a_reason():
+    assert set(scoring._FAILURE_REASONS) == set(FAILURE_KINDS)
 
 
 def test_scoring_does_not_import_deepeval():

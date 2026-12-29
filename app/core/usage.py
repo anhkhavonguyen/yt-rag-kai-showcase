@@ -105,3 +105,10 @@ def record(role: str, model: str, response: Any) -> None:
         collector.add(role, model, served, *token_counts(role, getattr(response, "usage", None)))
     except Exception as exc:
         logger.warning("Could not record model use: %s", type(exc).__name__)
+
+
+def record_failure(role: str, model: str) -> None:
+    """Count one request that brought no response. Providers charge no tokens for those."""
+    collector = _collector.get()
+    if collector is not None:
+        collector.add(role, model, None, 0, 0)

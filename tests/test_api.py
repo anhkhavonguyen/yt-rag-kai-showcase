@@ -261,3 +261,16 @@ def test_startup_warns_when_production_seed_is_unprotected(monkeypatch, caplog, 
         app.main.warn_if_seed_unprotected()
 
     assert ("SEED_TOKEN is not set" in caplog.text) is warns
+
+
+def test_answer_ignores_a_model_and_returns_only_its_known_fields(client, rag, fake_db, fake_chat):
+    """Visitors can't choose a model, and what the pipeline knows about models stays inside."""
+    fake_db.search_results = [{"chunk_id": "kai_overview_v1#1", "source": "o.md", "text": "Kai is a Team Lead."}]
+
+    response = client.post("/answer", json={"query": "Who is Kai?", "model": "gemma-4-31b"})
+
+    assert response.status_code == 200
+    assert len(fake_chat.calls) == 1  # its generate_answer takes no model: another one would have failed
+    body = response.json()
+    assert set(body) == {"text", "citations", "sources", "debug"}
+    assert set(body["debug"]) == {"top_doc_ids", "latency_ms", "answer_mode"}

@@ -5,7 +5,7 @@
 Request models for the RAG API endpoints.
 """
 
-from typing import Annotated, Dict, List, Optional
+from typing import Annotated, Dict, List, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
 
@@ -53,6 +53,8 @@ class EvaluationRunRequest(BaseModel):
 
 # Names that error messages may repeat are limited to plain identifiers.
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,80}$")]
+# A named choice, such as a key of the model list (app/services/llm/catalog.py).
+ChoiceValue = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")]
 
 
 class ExperimentSelection(BaseModel):
@@ -70,7 +72,7 @@ class ExperimentConfiguration(BaseModel):
 
     key: Identifier
     label: Optional[str] = Field(None, max_length=200)
-    params: Dict[Identifier, StrictInt] = Field(default_factory=dict, max_length=20)
+    params: Dict[Identifier, Union[StrictInt, ChoiceValue]] = Field(default_factory=dict, max_length=20)
 
 
 class ExperimentRequest(BaseModel):
@@ -104,4 +106,5 @@ class ExperimentBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     max_cases: Optional[int] = Field(None, ge=1, le=100, description="Run at most this many cases")
+    include_reason: bool = Field(False, description="Ask the judge to explain each score, with one more request each")
     dry_run: bool = Field(False, description="Only plan and estimate the batch; start nothing")

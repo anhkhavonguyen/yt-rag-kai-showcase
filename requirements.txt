@@ -7,6 +7,9 @@ supabase>=2.0.0
 openai>=1.0.0
 anthropic>=0.18.0
 rich>=13.0.0
+# Reads OpenRouter's model list and today's free requests (app/services/llm/openrouter.py).
+# Already installed as a dependency of supabase.
+httpx>=0.27.0
 # Datadog Agent Observability SDK. Imported only when DD_API_KEY is set
 # (app/core/observability.py); the upper bound guards against SDK API changes.
 ddtrace>=4.17.2,<5

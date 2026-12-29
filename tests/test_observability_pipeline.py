@@ -13,6 +13,8 @@ import pytest
 from app.core import observability
 from app.services.chat import ChatService
 from app.services.embedding import EmbeddingService
+from app.services.llm import openai_compatible
+from app.services.pipeline_config import PipelineConfig
 from app.services.rag import NO_RESULTS_TEXT, rag_service
 from conftest import FakeDatabase, FakeRecorder
 
@@ -196,6 +198,136 @@ def test_answer_response_is_the_same_with_tracing_on_and_off(pipeline, client, m
     assert on.status_code == off.status_code == 200
     assert on.json() == off.json()
     assert on.json()["debug"]["answer_mode"] == "generated"
+
+
+# --- Several chat models --------------------------------------------------------
+
+FLASH, LITE, GEMMA = "gemini-3.5-flash", "gemini-3.5-flash-lite", "google/gemma-4-31b-it:free"
+
+
+class ServiceUnavailable(Exception):
+    status_code = 503
+
+
+class APITimeoutError(Exception):
+    """Named like the SDK's error, which is how a timeout is recognized."""
+
+
+@pytest.fixture
+def models(pipeline, monkeypatch):
+    """The Blueprint's Gemini settings and an OpenRouter key.
+
+    `failing` holds the errors a model still raises before it answers; `slept` the waits before a retry.
+    """
+    from app.core.config import get_settings
+
+    state = SimpleNamespace(failing={}, slept=[])
+
+    def reply(request):
+        errors = state.failing.get(request["model"])
+        if errors:
+            raise errors.pop(0)
+        return SimpleNamespace(
+            model=f"{request['model']}-served", usage=SimpleNamespace(prompt_tokens=812, completion_tokens=95),
+            choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=ANSWER, tool_calls=None))])
+
+    async def create(**request):
+        return reply(request)
+
+    async def sleep(seconds):
+        state.slept.append(seconds)
+
+    for name, value in {"openai_base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+                        "openai_chat_model": FLASH, "openrouter_api_key": "sk-or-SECRET",
+                        "chat_fallback_models": LITE}.items():
+        monkeypatch.setattr(get_settings(), name, value)
+    monkeypatch.setattr(openai_compatible, "AsyncOpenAI", lambda **options: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    monkeypatch.setattr(openai_compatible, "asyncio", SimpleNamespace(
+        wait_for=asyncio.wait_for, get_running_loop=asyncio.get_running_loop, sleep=sleep))
+    chat = ChatService()
+    chat.client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **request: reply(request))))
+    chat.client.with_options = lambda **options: chat.client
+    monkeypatch.setattr(rag_service, "chat_service", chat)
+    return state
+
+
+def evaluate(model):
+    """Answer with a chosen model, as an evaluation run does."""
+    return asyncio.run(rag_service.answer_with_passages(QUESTION, config=PipelineConfig(model=model))).response
+
+
+def test_a_retry_is_its_own_span_and_counted_on_the_root(models, recorder):
+    models.failing[GEMMA] = [ServiceUnavailable("SECRET")]
+
+    result = evaluate("gemma-4-31b")
+
+    assert result["debug"]["answer_mode"] == "generated" and models.slept == [20]
+    [root] = recorder.roots()
+    failed, succeeded = recorder.of_kind("llm")
+    assert [span["parent"] for span in (failed, succeeded)] == [root, root]
+    for number, span in enumerate((failed, succeeded), start=1):
+        assert (span["provider"], span["model"]) == ("openrouter", GEMMA)
+        assert (span["metadata"]["host"], span["metadata"]["attempt"]) == ("google-ai-studio", number)
+    assert failed["error"] == {"type": "ServiceUnavailable", "http_status": 503}
+    assert succeeded["error"] is None
+    assert succeeded["metadata"]["served_model"] == f"{GEMMA}-served"
+    assert succeeded["metadata"]["finish_reason"] == "stop"
+    assert succeeded["metrics"] == {"input_tokens": 812, "output_tokens": 95, "total_tokens": 907}
+    assert {key: root["metadata"].get(key) for key in ("model_key", "provider", "retries", "failure")} == {
+        "model_key": "gemma-4-31b", "provider": "openrouter", "retries": 1, "failure": None}
+    assert root["tags"] == {"answer_mode": "generated", "fallback": "false"}
+    assert "SECRET" not in recorder.dump()
+
+
+@pytest.mark.parametrize("key, model, provider", [
+    ("default", FLASH, "google"), ("gemma-4-31b", GEMMA, "openrouter")])
+def test_a_timeout_is_a_failed_span_and_the_roots_failure(models, recorder, key, model, provider):
+    models.failing[model] = [APITimeoutError("SECRET")]
+
+    result = evaluate(key)
+
+    assert result["debug"]["answer_mode"] == "extractive" and models.slept == []
+    [llm] = recorder.of_kind("llm")
+    assert (llm["provider"], llm["model"]) == (provider, model)
+    assert llm["error"] == {"type": "APITimeoutError", "http_status": None}
+    [root] = recorder.roots()
+    assert (root["metadata"]["failure"], root["metadata"]["retries"]) == ("timeout", 0)
+    assert root["error"] is None
+    assert "SECRET" not in recorder.dump()
+
+
+def test_a_fallback_answer_can_be_found(models, recorder, client):
+    models.failing[FLASH] = [RateLimitError("SECRET")]
+
+    for _ in range(2):  # the first by the fallback, the second by the configured model
+        assert client.post("/answer", json={"query": QUESTION}).status_code == 200
+
+    fallback, usual = recorder.roots()
+    failed, answered = [span for span in recorder.of_kind("llm") if span["parent"] is fallback]
+    assert (failed["model"], failed["error"]) == (FLASH, {"type": "RateLimitError", "http_status": 429})
+    assert (answered["model"], answered["error"]) == (LITE, None)
+    assert (fallback["metadata"]["model_key"], fallback["metadata"]["provider"]) == (LITE, "google")
+    assert "failure" not in fallback["metadata"]  # an answer was written
+    assert [root["tags"]["fallback"] for root in (fallback, usual)] == ["true", "false"]
+    assert usual["metadata"]["model_key"] == "default"
+
+
+def test_text_capture_off_covers_every_attempt_and_model(models, client, caplog):
+    fake = FakeRecorder()
+    observability.use_recorder(fake, capture_text=False)
+    models.failing = {FLASH: [RateLimitError(QUESTION), APITimeoutError(QUESTION)],
+                      LITE: [ServiceUnavailable(QUESTION)], GEMMA: [ServiceUnavailable(QUESTION)]}
+
+    with caplog.at_level(logging.DEBUG):
+        client.post("/answer", json={"query": QUESTION})  # both models fail
+        client.post("/answer", json={"query": QUESTION})  # the fallback answers
+        evaluate("gemma-4-31b")                           # a retry
+
+    assert len(fake.of_kind("llm")) == 6
+    for text in (QUESTION, "Kai builds AI apps", "sk-or-SECRET"):
+        assert text not in fake.dump() and text not in caplog.text
 
 
 # --- /seed -------------------------------------------------------------------

@@ -8,17 +8,20 @@ didn't finish stays pending for the next batch.
 Design: openspec/changes/ai-experiment-lab/design.md, Decisions 3, 4 and 7.
 """
 
+import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
-from ..evaluation import runner as evaluation
+from ..evaluation import quotas, runner as evaluation
 from ..evaluation.dataset import Dataset, DatasetError, EvalCase, content_hash, load_dataset
 from ..evaluation.judge import RequestPacer
-from ..evaluation.scoring import BudgetError, budget_status, quota_day_start
+from ..evaluation.scoring import BudgetError, budget_status
 from ..evaluation.store import utc_now
-from .planner import INCLUDE_REASON, BatchPlan, Models, PlannedRun, evaluated_results, plan_batch
+from ..services.llm import catalog, openrouter
+from .parameters import MODEL
+from .planner import BatchPlan, Models, PlannedRun, evaluated_results, plan_batch
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +31,7 @@ _NOT_INSTALLED = "not installed"
 
 # What must stay the same between batches, and how a refusal names it. Metrics
 # and thresholds are frozen too, but every run takes them from the experiment.
+# An experiment that compares models also freezes `models`, how each is asked.
 CONTROLLED = {
     "chat_model": "chat model",
     "embed_model": "embedding model",
@@ -75,9 +79,54 @@ class PreparedBatch:
     plan: BatchPlan
     controlled: Dict[str, Any]
     budget: Dict[str, Dict[str, int]]
+    budget_resets: Dict[str, str] = field(default_factory=dict)
 
     def describe(self) -> Dict[str, Any]:
-        return {**self.plan.to_dict(), "budget": self.budget}
+        return {**self.plan.to_dict(), "budget": self.budget, "budget_resets": self.budget_resets}
+
+
+# --- Models ---------------------------------------------------------------------------------
+
+
+_NOT_LISTED = "no longer in the model list"
+
+
+def model_key(configuration: Mapping[str, Any]) -> str:
+    """The configuration's model. One without a choice uses the configured chat model."""
+    return configuration["params"].get(MODEL, catalog.DEFAULT)
+
+
+def compares_models(experiment: Mapping[str, Any]) -> bool:
+    return any(MODEL in configuration["params"] for configuration in experiment["configurations"])
+
+
+def _model_lines(experiment: Mapping[str, Any], config: Mapping[str, Any], settings) -> Dict[str, str]:
+    """{configuration key: its provider, model ID, host and request settings, in one line}."""
+    try:
+        listed = catalog.models(settings)
+    except catalog.CatalogError as exc:
+        raise evaluation.ModelRefused(f"The model list is set wrongly: {exc}") from None
+    configured = listed[catalog.DEFAULT]
+    listed[catalog.DEFAULT] = configured.model_copy(update={"model": config["chat_model"]})
+    entries = {c["key"]: listed.get(model_key(c)) for c in experiment["configurations"]}
+    return {key: catalog.settings_line(entry, config["temperature"]) if entry else _NOT_LISTED
+            for key, entry in entries.items()}
+
+
+async def _check_models(models: Mapping[str, catalog.ModelSpec]) -> None:
+    """Refuse a model that OpenRouter withdrew, moved or began to charge for. Costs nothing.
+
+    `models` are those the batch still needs, by configuration key.
+    """
+    listed = {key: spec for key, spec in models.items() if spec.provider == catalog.OPENROUTER}
+    try:
+        problems = await asyncio.gather(*(openrouter.model_problem(spec) for spec in listed.values()))
+    except openrouter.CheckFailed as failed:
+        raise evaluation.ProviderUnreachable(f"OpenRouter can't be reached ({failed}), so its models can't be checked. "
+                                             "Nothing was sent; try again later") from None
+    for (key, spec), problem in zip(listed.items(), problems):
+        if problem:
+            raise evaluation.ModelRefused(f"The model of configuration {key}, {spec.label}, can't be used: {problem}")
 
 
 # --- Controlled variables ---------------------------------------------------------------
@@ -98,6 +147,10 @@ def changed_variables(frozen: Mapping[str, Any], current: Mapping[str, Any]) -> 
             continue
         if current[key] != frozen.get(key):
             changed.append(f"{name} (was {frozen.get(key)}, now {current[key]})")
+    models = current.get("models") or {}
+    for key, line in (frozen.get("models") or {}).items():
+        if models.get(key) != line:
+            changed.append(f"model of configuration {key} (was {line}, now {models.get(key)})")
     return changed
 
 
@@ -110,6 +163,7 @@ def _controlled(experiment: Mapping[str, Any], dataset: Dataset, config: Mapping
         "dataset_version": content_hash(experiment_cases(experiment, dataset)),
         "metrics": list(experiment["metrics"]),
         "thresholds": frozen.get("thresholds") or settings.eval_thresholds(experiment["metrics"]),
+        **({"models": _model_lines(experiment, config, settings)} if compares_models(experiment) else {}),
     }
 
 
@@ -136,10 +190,12 @@ def find_experiment(lab: Lab, experiment_id: str) -> Dict[str, Any]:
 
 
 async def prepare_batch(lab: Lab, experiment_id: str, *, max_cases: Optional[int] = None, dry_run: bool = False,
-                        now: Optional[datetime] = None, dataset: Optional[Dataset] = None) -> PreparedBatch:
+                        include_reason: bool = False, now: Optional[datetime] = None,
+                        dataset: Optional[Dataset] = None) -> PreparedBatch:
     """Plan the next batch, or raise PreflightError. Makes no model request and stores nothing.
 
-    A dry run needs no DeepEval and may be made while a run is active.
+    A dry run needs no DeepEval and may be made while a run is active. With
+    `include_reason` the judge also explains each score.
     """
     now = now or utc_now()
     if not dry_run and not evaluation.deepeval_metrics.deepeval_installed():
@@ -169,18 +225,28 @@ async def prepare_batch(lab: Lab, experiment_id: str, *, max_cases: Optional[int
         raise ExperimentChanged(f"The evaluation dataset no longer has {', '.join(missing)}. "
                                 "Edit the experiment to choose its cases again.")
 
-    budgets = dict(lab.settings.eval_daily_budgets)
-    used = lab.evaluations.requests_since(quota_day_start(now))
+    needed = {c["key"]: evaluation.usable_model(model_key(c), lab.settings, snapshot["chat_model"])
+              for c in experiment["configurations"]
+              if any(case.id not in evaluated[c["key"]] for case in cases)}
+    await _check_models(needed)
+
+    involved = list(dict.fromkeys([*(spec.quota for spec in needed.values()), snapshot["judge_model"]]))
+    budgets = quotas.budgets(lab.settings, involved)
     try:
+        usage = await quotas.current_usage(lab.evaluations, now, involved, budgets, lab.settings)
         plan = plan_batch(
             cases, evaluated, number=max((run["experiment_batch"] for run in runs), default=0) + 1,
             metrics=experiment["metrics"],
-            models=Models(snapshot["chat_model"], snapshot["embed_model"], snapshot["judge_model"]),
-            used=used, budgets=budgets, interval_s=lab.settings.eval_request_interval_seconds, now=now,
-            max_cases=max_cases)
+            models=Models(snapshot["chat_model"], snapshot["embed_model"], snapshot["judge_model"],
+                          {key: spec.quota for key, spec in needed.items()}),
+            used=usage.used, budgets=budgets, interval_s=lab.settings.eval_request_interval_seconds, now=now,
+            max_cases=max_cases, include_reason=include_reason, notes=usage.notes)
+    except quotas.CountUnknown as exc:
+        raise evaluation.ProviderUnreachable(str(exc)) from None
     except BudgetError as exc:
         raise evaluation.BudgetRefused(str(exc)) from None
-    return PreparedBatch(experiment, dataset, plan, controlled, budget_status(used, budgets))
+    return PreparedBatch(experiment, dataset, plan, controlled, budget_status(usage.used, budgets),
+                         quotas.resets(budgets, now))
 
 
 # --- Running a batch ------------------------------------------------------------------------
@@ -207,7 +273,8 @@ class Batch:
         experiment, controlled = self.prepared.experiment, self.prepared.controlled
         [configuration] = [c for c in experiment["configurations"] if c["key"] == planned.configuration_key]
         request = evaluation.RunRequest(
-            **configuration["params"], case_ids=planned.case_ids, include_reason=INCLUDE_REASON,
+            **configuration["params"], case_ids=planned.case_ids,
+            include_reason=self.prepared.plan.include_reason,
             metrics=experiment["metrics"], thresholds=controlled["thresholds"],
             note=f"Experiment {experiment['number']:03d}, configuration {planned.configuration_key}, "
                  f"batch {self.prepared.plan.number}",

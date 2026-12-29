@@ -10,6 +10,7 @@ import logging
 from typing import Dict, List, Any, Optional
 from supabase import create_client, Client
 from .config import get_settings
+from .observability import error_label
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -45,7 +46,7 @@ class Database:
             
             logger.info("Supabase clients initialized successfully")
         except Exception as e:
-            logger.error(f"Failed to initialize Supabase clients: {e}")
+            logger.error(f"Failed to initialize Supabase clients: {error_label(e)}")
             raise
     
     async def disconnect(self) -> None:
@@ -102,7 +103,7 @@ class Database:
                 )
                 
         except Exception as e:
-            logger.error(f"Database schema check failed: {e}")
+            logger.error(f"Database schema check failed: {error_label(e)}")
             logger.error(
                 "Please ensure you've run sql/init_supabase.sql in your Supabase dashboard"
             )
@@ -144,7 +145,7 @@ class Database:
             return inserted_count
             
         except Exception as e:
-            logger.error(f"Failed to upsert chunks: {e}")
+            logger.error(f"Failed to upsert chunks: {error_label(e)}")
             raise
 
     async def delete_chunks_except(self, keep_chunk_ids) -> int:
@@ -191,7 +192,7 @@ class Database:
             return len(stale_ids)
 
         except Exception as e:
-            logger.error(f"Failed to delete stale chunks: {e}")
+            logger.error(f"Failed to delete stale chunks: {error_label(e)}")
             raise
 
     async def list_chunk_texts(self) -> List[Dict[str, str]]:
@@ -262,7 +263,7 @@ class Database:
                 return result.data or []
                 
         except Exception as e:
-            logger.error(f"Vector search failed: {e}")
+            logger.error(f"Vector search failed: {error_label(e)}")
             return []
     
     async def health_check(self) -> bool:
@@ -276,7 +277,7 @@ class Database:
             return True  # If no exception, connection is healthy
             
         except Exception as e:
-            logger.error(f"Database health check failed: {e}")
+            logger.error(f"Database health check failed: {error_label(e)}")
             return False
 
 

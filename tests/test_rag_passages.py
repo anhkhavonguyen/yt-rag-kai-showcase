@@ -8,6 +8,8 @@ import asyncio
 
 import pytest
 
+from app.services.chat import ChatUnavailableError
+from app.services.llm.base import report_attempts
 from app.services.pipeline_config import PipelineConfig
 from app.services.rag import AnswerOutcome
 
@@ -160,3 +162,57 @@ def test_a_changed_context_limit_is_traced(rag, fake_db, recorder):
     changed, default = recorder.roots()
     assert changed["metadata"]["max_context_blocks"] == 8
     assert "max_context_blocks" not in default["metadata"]
+
+
+# --- The chat model (app/services/llm/) -----------------------------------------------------
+
+
+class ChoosingChat:
+    """Answers as any model of the list and records which one was asked. `failures` maps a model to a kind."""
+
+    def __init__(self, failures=()):
+        self.failures = dict(failures)
+        self.calls = []
+
+    async def generate_answer(self, query, context_blocks, model="default"):
+        self.calls.append((model, query, context_blocks))
+        report_attempts(2 if model in self.failures else 1)
+        if model in self.failures:
+            raise ChatUnavailableError("Chat model request failed (SomeError)", self.failures[model])
+        return "Kai is a Team Lead [kai_overview_v1#1]."
+
+
+def test_every_model_gets_the_same_passages(rag, fake_db, fake_embedding, monkeypatch):
+    fake_db.search_results = ROWS
+    chat = ChoosingChat()
+    monkeypatch.setattr(rag, "chat_service", chat)
+
+    outcomes = [asyncio.run(rag.answer_with_passages("Who is Kai?", config=PipelineConfig(model=model)))
+                for model in ("default", "gemma-4-31b", "gemini-3.5-flash-lite")]
+
+    assert [model for model, _, _ in chat.calls] == ["default", "gemma-4-31b", "gemini-3.5-flash-lite"]
+    assert len({repr(given) for _, _, given in chat.calls}) == 1
+    assert outcomes[0].passages == outcomes[1].passages == outcomes[2].passages
+    assert fake_embedding.embedded_texts == ["Who is Kai?"] * 3  # always the configured embedding model
+    assert [o.response["debug"]["model"] for o in outcomes] == ["default", "gemma-4-31b", "gemini-3.5-flash-lite"]
+
+
+def test_the_outcome_says_why_no_answer_was_written(rag, fake_db, monkeypatch):
+    fake_db.search_results = ROWS
+    monkeypatch.setattr(rag, "chat_service", ChoosingChat({"gemma-4-31b": "quota"}))
+
+    failed = asyncio.run(rag.answer_with_passages("Who is Kai?", config=PipelineConfig(model="gemma-4-31b")))
+    answered = asyncio.run(rag.answer_with_passages("Who is Kai?"))
+
+    debug = failed.response["debug"]
+    assert (debug["answer_mode"], debug["failure"], debug["attempts"], debug["model"]) == (
+        "extractive", "quota", 2, "gemma-4-31b")
+    debug = answered.response["debug"]
+    assert (debug["answer_mode"], debug["failure"], debug["attempts"], debug["model"]) == (
+        "generated", None, 1, "default")
+
+
+def test_no_chat_model_is_named_when_none_was_asked(rag, fake_db):
+    fake_db.search_results = []
+
+    assert "model" not in asyncio.run(rag.answer_with_passages("Who is Kai?")).response["debug"]

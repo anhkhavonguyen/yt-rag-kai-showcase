@@ -15,13 +15,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ValidationError
 
-from ..evaluation import runner as evaluation
+from ..evaluation import quotas, runner as evaluation
 from ..evaluation.dataset import Dataset, DatasetError, load_dataset
-from ..evaluation.scoring import METRIC_LABELS, budget_status, quota_day_start
+from ..evaluation.scoring import METRIC_LABELS, budget_status
 from ..evaluation.store import utc_now
 from ..models.requests import ExperimentBatchRequest, ExperimentChanges, ExperimentRequest
 from .definition import DefinitionError, build, clean_texts
-from .parameters import TEMPLATES, published
+from .parameters import all_parameters, all_templates, model_parameter, published
 from .planner import quota_reset
 from .report import case_report, history, report
 from .runner import DRAFT, STORAGE_HINT, Batch, ExperimentChanged, ExperimentNotFound, Lab, find_experiment, prepare_batch
@@ -107,10 +107,13 @@ def create_router(*, get_lab: Callable[[], Lab], get_manager: Callable[[], Any],
         dataset = _dataset()
         active = lab.evaluations.active_run(now)
         settings = lab.settings
+        shared = quotas.shown(settings)
+        budgets = quotas.budgets(settings, shared)
         return {
             "experiments": history(lab.experiments.list()),
-            "parameters": published(),
-            "templates": list(TEMPLATES),
+            "parameters": published(),  # the whole numbers
+            "choices": [model_parameter(settings).to_dict()],  # the parameters with named values
+            "templates": all_templates(settings),
             "metrics": list(METRIC_LABELS),
             "dataset": {**dataset.summary(), "cases": [
                 {"id": case.id, "question": case.question, "tags": list(case.tags)} for case in dataset.cases]},
@@ -122,7 +125,8 @@ def create_router(*, get_lab: Callable[[], Lab], get_manager: Callable[[], Any],
                 "configuration_key": active.get("configuration_key"), "batch": active.get("experiment_batch"),
                 "done": lab.evaluations.results_count(active["id"]), "total": len(active.get("case_ids") or []),
             } if active else None,
-            "budget": budget_status(lab.evaluations.requests_since(quota_day_start(now)), settings.eval_daily_budgets),
+            "budget": budget_status(quotas.used_today(lab.evaluations, now, shared), budgets),
+            "budget_resets": quotas.resets(budgets, now),
             "budget_resets_at": quota_reset(now).isoformat(),
         }
 
@@ -132,7 +136,7 @@ def create_router(*, get_lab: Callable[[], Lab], get_manager: Callable[[], Any],
         """Store a draft (201). Makes no model request."""
         payload = _parse(await request.body(), ExperimentRequest)
         lab, dataset = get_lab(), _dataset()
-        definition = build(payload.model_dump(), dataset)
+        definition = build(payload.model_dump(), dataset, all_parameters(lab.settings))
         if not lab.experiments.ready():
             raise evaluation.StorageUnavailable(STORAGE_HINT)
         created = lab.experiments.create({"id": str(uuid.uuid4()), **definition})
@@ -158,7 +162,7 @@ def create_router(*, get_lab: Callable[[], Lab], get_manager: Callable[[], Any],
         if any(field in changes for field in _DEFINITION_FIELDS):
             if experiment["status"] != DRAFT:
                 raise ExperimentChanged(_STARTED)
-            values.update(build({**experiment, **changes}, dataset))
+            values.update(build({**experiment, **changes}, dataset, all_parameters(lab.settings)))
             if not lab.experiments.update_draft(experiment["id"], values):
                 raise ExperimentChanged(_STARTED)
         elif values:
@@ -181,11 +185,12 @@ def create_router(*, get_lab: Callable[[], Lab], get_manager: Callable[[], Any],
         payload = _parse(await request.body(), ExperimentBatchRequest)
         lab = get_lab()
         experiment_id = find(lab, experiment_id)["id"]
+        options = {"max_cases": payload.max_cases, "include_reason": payload.include_reason}
         if payload.dry_run:
-            return (await prepare_batch(lab, experiment_id, max_cases=payload.max_cases, dry_run=True)).describe()
+            return (await prepare_batch(lab, experiment_id, **options, dry_run=True)).describe()
 
         async def begin() -> Batch:
-            prepared = await prepare_batch(lab, experiment_id, max_cases=payload.max_cases)
+            prepared = await prepare_batch(lab, experiment_id, **options)
             return await Batch(lab, prepared, trigger="admin").begin()
 
         batch = await get_manager().start_sequence(begin, store=lab.evaluations)

@@ -7,6 +7,7 @@ anything under `app` is imported. Environment variables take precedence over a
 developer's local `.env`, so real credentials are never used by the tests.
 """
 
+import importlib
 import os
 
 PLACEHOLDER_SETTINGS = {
@@ -22,6 +23,12 @@ PLACEHOLDER_SETTINGS = {
     "EMBEDDING_SEND_DIMENSIONS": "true",
     "ANTHROPIC_API_KEY": "placeholder-anthropic-key",
     "AI_PROVIDER": "openai",
+    # More chat models: no key, nothing paid, and only the built-in entries.
+    "OPENROUTER_API_KEY": "",
+    "OPENROUTER_ALLOW_PAID": "false",
+    "LLM_MODELS": "{}",
+    # The built-in value. It needs the Gemini endpoint, so it is skipped unless a test sets that.
+    "CHAT_FALLBACK_MODELS": "gemini-3.5-flash-lite",
     "SEED_TOKEN": "",  # empty = /seed open; tests that need a token set it explicitly
     "ENVIRONMENT": "test",
     # Datadog tracing stays off: no key, and switched off as a second guard.
@@ -38,6 +45,7 @@ PLACEHOLDER_SETTINGS = {
 # Direct assignment (not setdefault): overwrite anything already in the shell.
 os.environ.update(PLACEHOLDER_SETTINGS)
 
+import openai  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -47,7 +55,23 @@ import app.main  # noqa: E402
 from app.core import observability  # noqa: E402
 from app.services.chat import ChatUnavailableError, chat_service  # noqa: E402
 from app.services.embedding import embedding_service  # noqa: E402
+from app.services.llm import openai_compatible, openrouter  # noqa: E402
 from app.services.rag import rag_service  # noqa: E402
+
+
+# The HTTP library of the installed OpenAI SDK: httpx, or a successor with the same interface.
+sdk_http = importlib.import_module(openai.DefaultHttpxClient.__mro__[1].__module__.split(".")[0])
+SDK_REQUEST = sdk_http.Request("POST", "https://example.invalid/chat/completions")
+
+
+def sdk_status_error(status, text, headers=None, body=None):
+    """The OpenAI SDK's exception for a response with this status, as its client raises it.
+
+    Made from a real request and response, because newer SDK versions read both.
+    """
+    client = openai.OpenAI(api_key="x", base_url="https://example.invalid")
+    response = sdk_http.Response(status, headers=headers, request=SDK_REQUEST)
+    return client._make_status_error(text, body=body or {"message": text}, response=response)
 
 
 class _ForbiddenClient:
@@ -62,7 +86,7 @@ class _ForbiddenClient:
 
 @pytest.fixture(autouse=True)
 def block_external_services(monkeypatch):
-    """Guarantee no test reaches OpenAI, Anthropic or Supabase."""
+    """Guarantee no test reaches OpenAI, Anthropic, OpenRouter or Supabase."""
 
     def forbid_supabase(*args, **kwargs):
         raise AssertionError("Test tried to create a Supabase client")
@@ -70,11 +94,27 @@ def block_external_services(monkeypatch):
     def forbid_judge_client(*args, **kwargs):
         raise AssertionError("Test tried to create a real judge client")
 
+    # The model layer turns errors into failures a caller may handle, so an attempt
+    # is also remembered and fails the test at its end.
+    attempts: list[str] = []
+
+    def forbid_listed_models(*args, **kwargs):
+        attempts.append("create a real client for a listed chat model")
+        raise AssertionError("Test tried to create a real client for a listed chat model")
+
+    def forbid_checks(*args, **kwargs):
+        attempts.append("read from OpenRouter")
+        raise AssertionError("Test tried to read from OpenRouter")
+
+    monkeypatch.setattr(openai_compatible, "AsyncOpenAI", forbid_listed_models)
+    monkeypatch.setattr(openrouter, "_client", forbid_checks)
     monkeypatch.setattr(app.core.database, "create_client", forbid_supabase)
     monkeypatch.setattr(embedding_service, "openai_client", _ForbiddenClient("OpenAI embeddings"))
     monkeypatch.setattr(chat_service, "client", _ForbiddenClient("chat model"))
     monkeypatch.setattr(app.evaluation.judge, "AsyncOpenAI", forbid_judge_client)
     monkeypatch.setattr(app.evaluation.judge, "OpenAI", forbid_judge_client)
+    yield
+    assert not attempts, f"Test tried to {attempts[0]}"
 
 
 @pytest.fixture(autouse=True)

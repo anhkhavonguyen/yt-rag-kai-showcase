@@ -2,9 +2,18 @@
 
 import pytest
 
+from app.core.config import Settings
 from app.evaluation.dataset import load_dataset
 from app.experiments.definition import DefinitionError, build, design_warnings
-from app.experiments.parameters import PARAMETERS, TEMPLATES, published
+from app.experiments.parameters import (
+    PARAMETERS,
+    TEMPLATES,
+    all_parameters,
+    all_templates,
+    model_parameter,
+    model_template,
+    published,
+)
 from app.services.pipeline_config import PipelineConfig
 
 DATASET = load_dataset()
@@ -134,3 +143,124 @@ def test_the_template_is_valid_experiment_001_and_not_flagged():
     assert row["baseline_key"] == "A"
     assert row["metrics"] == ["faithfulness", "contextual_recall", "answer_relevancy", "contextual_precision"]
     assert design_warnings(row["configurations"]) == []
+
+
+# --- The chat model as a parameter -----------------------------------------------------------------
+
+GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai/"
+FREE_MODELS = ["gemini-3.5-flash-lite", "gemma-4-31b", "nemotron-3.5-super-vl"]
+
+
+def settings(**values):
+    return Settings(_env_file=None, **{"openai_base_url": GEMINI, "openai_chat_model": "gemini-3.5-flash",
+                                       "openrouter_api_key": "KEY-SECRET-123", **values})
+
+
+def answered_by(key, model, **fields):
+    params = {"top_k": 6, "max_context_blocks": 4, **({"model": model} if model else {})}
+    return {"key": key, "label": f"Configuration {key}", "params": params, **fields}
+
+
+def build_with(configurations, **values):
+    return build(definition(configurations=configurations), DATASET, all_parameters(settings(**values)))
+
+
+def test_configurations_can_differ_only_in_the_model():
+    row = build_with([answered_by("A", None), answered_by("B", "gemma-4-31b"), answered_by("C", "gemini-3.5-flash-lite")])
+
+    assert [c["params"].get("model") for c in row["configurations"]] == [None, "gemma-4-31b", "gemini-3.5-flash-lite"]
+    assert design_warnings(row["configurations"]) == []
+
+
+def test_naming_the_default_model_is_the_same_as_leaving_it_out():
+    row = build_with([answered_by("A", "default"), answered_by("B", "gemma-4-31b")])
+
+    assert row["configurations"][0]["params"] == {"top_k": 6, "max_context_blocks": 4}
+    with pytest.raises(DefinitionError, match="A and B are identical"):
+        build_with([answered_by("A", "default"), answered_by("B", None)])
+
+
+@pytest.mark.parametrize("value", ["SECRET", "gpt-x", "", 5, True, ["gemma-4-31b"]])
+def test_an_unknown_model_is_refused_without_repeating_it(value):
+    with pytest.raises(DefinitionError, match="configuration B: model must be one of default, .*gemma-4-31b") as refusal:
+        build_with([answered_by("A", None), {**answered_by("B", None), "params": {"model": value}}])
+
+    assert "SECRET" not in str(refusal.value) and "gpt-x" not in str(refusal.value)
+
+
+@pytest.mark.parametrize("model, values, reason", [
+    ("llama-4-scout", {}, "Llama 4 Scout .*needs credits"),
+    ("gemma-4-31b", {"openrouter_api_key": ""}, "Gemma 4 31B .*needs a key: set OPENROUTER_API_KEY"),
+    ("gemini-3.5-flash-lite", {"openai_base_url": ""}, "Gemini 3.5 Flash-Lite needs the Gemini API"),
+])
+def test_an_unavailable_model_is_refused_with_the_reason(model, values, reason):
+    with pytest.raises(DefinitionError, match=f"configuration B: {reason}"):
+        build_with([answered_by("A", None), answered_by("B", model)], **values)
+
+
+def test_a_stored_definition_without_a_model_stays_as_it_is():
+    stored = build(definition(), DATASET)
+
+    assert build(stored, DATASET, all_parameters(settings())) == stored
+
+
+def test_the_numbers_are_checked_as_before_next_to_a_model():
+    with pytest.raises(DefinitionError, match="configuration B: top_k must be a whole number from 1 to 20"):
+        build_with([answered_by("A", None), {"key": "B", "params": {"model": "gemma-4-31b", "top_k": 21}}])
+
+
+def test_top_k_is_still_flagged_between_configurations_of_one_model_only():
+    def with_model(key, top_k, model):
+        return configuration(key, params={"top_k": top_k, "max_context_blocks": 4, **({"model": model} if model else {})})
+
+    [warning] = design_warnings([with_model("A", 4, "gemma-4-31b"), with_model("B", 6, "gemma-4-31b"),
+                                 with_model("C", 6, None)])
+
+    assert warning.startswith("A and B may give")
+
+
+def test_the_choices_name_every_model_and_why_one_cant_be_used():
+    parameter = model_parameter(settings(openrouter_api_key="")).to_dict()
+
+    assert parameter["key"] == "model" and parameter["default"] == "default" and parameter["context_only"] is False
+    choices = {choice["value"]: choice for choice in parameter["choices"]}
+    assert [value for value, choice in choices.items() if choice["available"]] == ["default", "gemini-3.5-flash-lite"]
+    assert choices["default"]["label"] == "gemini-3.5-flash (configured)"
+    assert choices["gemma-4-31b"]["reason"] == "needs a key: set OPENROUTER_API_KEY"
+    assert "KEY-SECRET" not in repr(model_parameter(settings()))
+
+
+@pytest.mark.parametrize("values, models", [
+    ({}, [None, *FREE_MODELS]),
+    ({"openrouter_api_key": ""}, [None, "gemini-3.5-flash-lite"]),
+    ({"openrouter_allow_paid": True, "llm_models": {"llama-4-scout": {"host": "some-host"}}}, [None, *FREE_MODELS]),
+    ({"openai_chat_model": "gemini-3.5-flash-lite"}, [None, *FREE_MODELS[1:]]),  # never against itself
+])
+def test_the_model_template_compares_the_configured_model_with_each_other_free_one(values, models):
+    template = model_template(settings(**values))
+
+    assert template["note"] is None and template["baseline_key"] == "A"
+    assert [c["params"].get("model") for c in template["configurations"]] == models
+    assert {(c["params"]["top_k"], c["params"]["max_context_blocks"]) for c in template["configurations"]} == {(6, 4)}
+    row = build({**template, "selection": {}}, DATASET, all_parameters(settings(**values)))
+    assert row["configurations"] == template["configurations"]
+    assert row["metrics"] == ["faithfulness", "contextual_recall", "answer_relevancy", "contextual_precision"]
+
+
+def test_the_model_template_says_when_there_is_nothing_to_compare_with():
+    template = model_template(settings(openai_base_url="", openrouter_api_key=""))
+
+    assert template["configurations"] == [] and "second available model" in template["note"]
+
+
+def test_the_model_template_names_the_models_it_has_no_room_for():
+    more = {f"extra-{n}": {"label": f"Extra {n}", "provider": "openrouter", "model": f"maker/extra-{n}:free",
+                           "host": "maker"} for n in (1, 2)}
+    template = model_template(settings(llm_models=more))
+
+    assert [c["params"].get("model") for c in template["configurations"]] == [None, *FREE_MODELS, "extra-1"]
+    assert template["note"].endswith("Not included: Extra 2.")
+
+
+def test_the_retrieval_template_stays_first():
+    assert [t["key"] for t in all_templates(settings())] == ["retrieval-optimization", "model-comparison"]

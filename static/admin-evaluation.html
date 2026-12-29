@@ -729,6 +729,24 @@
             return Object.values(run.requests || {}).reduce((sum, n) => sum + (typeof n === 'number' ? n : 0), 0);
         }
 
+        // The model that answered a run. Runs from before the model list have only the configured one.
+        function answerModel(config) {
+            return (config.answer_model || {}).model || config.chat_model || null;
+        }
+
+        function answerSettings(config) {
+            const m = config.answer_model;
+            if (!m) return config.chat_model || '—';
+            return m.model + ' (' + [m.provider, m.host && 'host ' + m.host, 'temperature ' + m.temperature,
+                'up to ' + m.max_output_tokens + ' output tokens', m.reasoning && 'reasoning ' + m.reasoning]
+                .filter(Boolean).join(', ') + ')';
+        }
+
+        // Requests are counted per model, except for OpenRouter's free models, which share one limit.
+        function quotaName(quota) {
+            return quota === 'openrouter:free' ? "OpenRouter's free models" : quota;
+        }
+
         function runLabel(run) {
             return when(run.started_at) + (run.note ? ' — ' + run.note : '') + ' (' + run.status + ')';
         }
@@ -812,7 +830,7 @@
             }
 
             const budget = (list && list.budget) || {};
-            const parts = Object.entries(budget).map(([model, b]) => model + ' ' + b.used + ' / ' + b.limit);
+            const parts = Object.entries(budget).map(([quota, b]) => quotaName(quota) + ' ' + b.used + ' / ' + b.limit);
             $('budgetLine').textContent = parts.length ? "Today's requests: " + parts.join(' · ') : '';
 
             const active = !!(list && list.active_run_id);
@@ -867,7 +885,7 @@
             for (const [model, count] of Object.entries(e.requests)) {
                 const budget = (estimate.budget || {})[model];
                 const left = budget ? ' (' + (budget.limit - budget.used - count) + ' of ' + budget.limit + ' left today after this run)' : ' (not budgeted)';
-                items.append(el('li', { text: count + ' on ' + model + left }));
+                items.append(el('li', { text: count + ' on ' + quotaName(model) + left }));
             }
             body.append(items);
             body.append(el('p', { class: 'muted', text: 'Keep this page open while the run goes on.' }));
@@ -986,12 +1004,12 @@
             if (summary.stop_reason) warnings.append(el('li', { text: summary.stop_reason }));
             if (run.status === 'failed' && run.error) warnings.append(el('li', { text: 'The run failed (' + run.error + ').' }));
             if (config.kb_matches_defaults === false) warnings.append(el('li', { text: "The knowledge base didn't match the default documents the dataset was written from." }));
-            if (config.judge_model && config.judge_model === config.chat_model) warnings.append(el('li', { text: 'The judge is the chat model: it graded its own answers.' }));
+            if (config.judge_model && config.judge_model === answerModel(config)) warnings.append(el('li', { text: 'The judge is the chat model: it graded its own answers.' }));
             if (baseline && (baseline.config || {}).judge_model !== config.judge_model) warnings.append(el('li', { text: 'The baseline was judged by a different model.' }));
             if (warnings.children.length) container.append(warnings);
 
             container.append(el('p', { class: 'run-meta', text:
-                'Chat ' + (config.chat_model || '—') + ' · judge ' + (config.judge_model || '—')
+                'Chat ' + answerSettings(config) + ' · judge ' + (config.judge_model || '—')
                 + ' · top_k ' + (config.top_k ?? '—') + ' · prompt ' + (config.prompt_version || '—')
                 + ' · commit ' + (config.commit || '—') + ' · dataset ' + (run.dataset_version || '—')
                 + ' · started from ' + (run.trigger === 'cli' ? 'the CLI' : 'this page')
@@ -1031,10 +1049,15 @@
 
             const changes = el('ul');
             const keys = new Set([...Object.keys(run.config || {}), ...Object.keys(baseline.config || {})]);
+            // A run from before the model list has no answer_model. Its chat_model says the same.
+            if (!(run.config || {}).answer_model || !(baseline.config || {}).answer_model) keys.delete('answer_model');
             for (const key of [...keys].sort()) {
                 const a = JSON.stringify((baseline.config || {})[key]);
                 const b = JSON.stringify((run.config || {})[key]);
-                if (a !== b) changes.append(el('li', { text: key + ': ' + (a ?? '—') + ' → ' + (b ?? '—') }));
+                if (a === b) continue;
+                changes.append(el('li', { text: key + ': ' + (key === 'answer_model'
+                    ? answerSettings(baseline.config) + ' → ' + answerSettings(run.config)
+                    : (a ?? '—') + ' → ' + (b ?? '—')) }));
             }
             if (!changes.children.length) changes.append(el('li', { text: 'Same configuration.' }));
 
@@ -1087,7 +1110,7 @@
                     el('td', { text: run.note || '' }),
                     el('td', {}, [runStatus(run)]),
                     el('td', { class: 'num', text: run.dataset_version || '—' }),
-                    el('td', { text: config.chat_model || '—' }),
+                    el('td', { text: answerModel(config) || '—' }),
                     el('td', { text: config.judge_model || '—' }),
                     el('td', { class: 'num', text: config.prompt_version || '—' }),
                     el('td', { class: 'num', text: config.commit || '—' }),

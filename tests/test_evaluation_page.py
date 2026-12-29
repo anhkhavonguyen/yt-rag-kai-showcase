@@ -83,6 +83,16 @@ def test_page_has_the_sections_of_the_design():
     assert "Keep this page open" in html
 
 
+def test_a_run_shows_the_model_that_answered_and_old_runs_their_configured_one():
+    html = PAGE.read_text(encoding="utf-8")
+
+    assert "return (config.answer_model || {}).model || config.chat_model || null;" in html
+    assert "if (!m) return config.chat_model || '—';" in html
+    assert "'Chat ' + answerSettings(config)" in html
+    assert "config.judge_model === answerModel(config)" in html
+    assert "el('td', { text: answerModel(config) || '—' })" in html
+
+
 def test_pass_and_fail_are_never_color_alone():
     html = PAGE.read_text(encoding="utf-8")
 

@@ -183,6 +183,11 @@
             width: 88px;
         }
 
+        /* An unavailable choice says why, which would make the list as wide as that text. */
+        .field.choice {
+            width: 210px;
+        }
+
         .help {
             margin-top: 4px;
             color: var(--text-muted);
@@ -299,6 +304,8 @@
 
         /* Tables */
         .table-wrap {
+            /* Keeps hidden labels in a wide table from widening the page. */
+            position: relative;
             overflow-x: auto;
             border: 1px solid var(--border);
             border-radius: var(--radius-md);
@@ -341,6 +348,14 @@
 
         table.data tr.selected > * {
             background: var(--surface-raised);
+        }
+
+        /* Model IDs are long, so they may break anywhere. */
+        table.data .model {
+            min-width: 140px;
+            max-width: 210px;
+            white-space: normal;
+            overflow-wrap: anywhere;
         }
 
         .cell-value {
@@ -413,6 +428,16 @@
             margin: 0;
             padding: 0;
             list-style: none;
+        }
+
+        #failed details + details,
+        #failed li {
+            margin-top: 12px;
+        }
+
+        #failed summary {
+            font-weight: 600;
+            cursor: pointer;
         }
 
         details.passage {
@@ -531,6 +556,7 @@
                         <label class="field-label" for="template">Start from</label>
                         <select id="template" class="field compact"></select>
                         <p class="help">A template only fills in the form. Nothing is stored until you save.</p>
+                        <p class="help" id="templateNote" hidden></p>
                     </div>
                     <div class="form-grid">
                         <div>
@@ -591,6 +617,7 @@
                             <label class="check-field" for="maxCases">At most
                                 <input type="number" id="maxCases" class="field compact count" min="1" max="100" inputmode="numeric" placeholder="All"> cases
                             </label>
+                            <label class="check-field"><input type="checkbox" id="withReasons"> With the judge's reasons</label>
                         </div>
                         <p id="runsOff" hidden>Batches can't run on this server. Run <code id="command">python -m app.experiments run 1</code> locally; the results appear here.</p>
                         <div id="activeBlock" hidden>
@@ -647,14 +674,21 @@
                     <div id="cases"></div>
                 </section>
 
-                <!-- 7. Runs -->
+                <!-- 7. Cases that didn't pass -->
+                <section class="lab-section" id="failedSection" aria-labelledby="failedHeading" hidden>
+                    <div class="section-head"><h2 id="failedHeading">Failed and unevaluated cases</h2></div>
+                    <p class="section-intro">A case that wasn't evaluated stays pending for the next batch. The judge explains its scores only in batches with reasons.</p>
+                    <div class="card panel" id="failed"></div>
+                </section>
+
+                <!-- 8. Runs -->
                 <section class="lab-section" id="runsSection" aria-labelledby="runsHeading" hidden>
                     <div class="section-head"><h2 id="runsHeading">Runs</h2></div>
                     <p class="section-intro">Each batch is one evaluation run per configuration.</p>
                     <div id="runs"></div>
                 </section>
 
-                <!-- 8. Conclusion -->
+                <!-- 9. Conclusion -->
                 <section class="lab-section" id="conclusionSection" aria-labelledby="conclusionHeading">
                     <div class="section-head"><h2 id="conclusionHeading">Conclusion</h2></div>
                     <form class="card panel stack" id="conclusionForm">
@@ -692,6 +726,7 @@
             detail: null,      // the answer of GET API/{id}
             form: null,        // { id (null for a new one), configurations, baseline }
             openCase: null,
+            openFailed: new Set(),  // configurations whose failed cases are unfolded
             cases: {},         // full cases by ID, for the selected experiment
             timer: null,
             confirmed: null,   // what the dialog's button does
@@ -701,6 +736,9 @@
         const numbered = (experiment) => 'Experiment ' + String(experiment.number).padStart(3, '0');
         const plural = (count, word) => count + ' ' + word + (count === 1 ? '' : 's');
         const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+        // Requests are counted per model, except for OpenRouter's free models, which share one limit.
+        const quotaName = (quota) => (quota === 'openrouter:free' ? "OpenRouter's free models" : quota);
+        const modelLabel = (model) => model.label || model.model || model.key;
 
         function table(caption, head, rows) {
             return el('div', { class: 'table-wrap' }, [el('table', { class: 'data' }, [
@@ -734,6 +772,7 @@
         async function select(id) {
             if (id !== state.selectedId) {
                 state.openCase = null;
+                state.openFailed.clear();
                 state.cases = {};
             }
             state.selectedId = id;
@@ -755,6 +794,7 @@
             if (fresh) {
                 $('conclusion').value = detail.experiment.conclusion || '';
                 $('maxCases').value = '';
+                $('withReasons').checked = false;
             }
             renderDetail();
         }
@@ -806,7 +846,11 @@
             $('formHeading').textContent = experiment ? 'Edit ' + numbered(experiment) : 'New experiment';
             $('templateField').hidden = !!experiment;
             const template = clear($('template'));
-            state.list.templates.forEach((item, index) => template.append(el('option', { value: String(index), text: item.label })));
+            state.list.templates.forEach((item, index) => template.append(el('option', { value: String(index), text: item.label,
+                disabled: !item.configurations.length })));
+            const notes = state.list.templates.filter((item) => item.note).map((item) => item.label + ': ' + item.note);
+            $('templateNote').textContent = notes.join(' ');
+            $('templateNote').hidden = !notes.length;
             template.append(el('option', { value: '', text: 'Blank experiment' }));
 
             const scope = clear($('scope'));
@@ -815,7 +859,7 @@
             scope.append(el('option', { value: 'all', text: 'All ' + dataset.case_count + ' cases' }));
             for (const tag of dataset.tags.filter((name) => name !== 'smoke')) scope.append(el('option', { value: 'tag:' + tag, text: 'Tag: ' + tag }));
             scope.append(el('option', { value: 'chosen', text: 'Chosen cases' }));
-            $('parameterHelp').textContent = state.list.parameters.map((p) => p.label + ': ' + p.help).join(' ');
+            $('parameterHelp').textContent = [...state.list.parameters, ...state.list.choices].map((p) => p.label + ': ' + p.help).join(' ');
 
             fillForm(experiment || state.list.templates[0]);
             $('formSection').hidden = false;
@@ -864,6 +908,22 @@
             state.form.baseline = state.form.baseline || key;
         }
 
+        // A list for a parameter with named values. One that can't be used now is shown with the reason.
+        function choiceList(parameter, configuration) {
+            const chosen = configuration.params[parameter.key] || parameter.default;
+            const options = parameter.choices.map((choice) => el('option', { value: choice.value, selected: choice.value === chosen,
+                disabled: !choice.available, text: choice.label + (choice.available ? '' : ' — ' + choice.reason) }));
+            if (!parameter.choices.some((choice) => choice.value === chosen)) {
+                options.push(el('option', { value: chosen, selected: true, disabled: true, text: chosen + ' — no longer in the list' }));
+            }
+            return el('select', { class: 'field compact choice', 'aria-label': parameter.label + ' of ' + configuration.key,
+                onchange: (event) => {
+                    if (event.target.value === parameter.default) delete configuration.params[parameter.key];
+                    else configuration.params[parameter.key] = event.target.value;
+                    renderFormChecks();
+                } }, options);
+        }
+
         function renderConfigurations() {
             const { configurations } = state.form;
             const rows = configurations.map((configuration) => el('tr', {}, [
@@ -877,6 +937,7 @@
                         configuration.params[parameter.key] = event.target.value === '' ? null : Number(event.target.value);
                         renderFormChecks();
                     } })])),
+                ...state.list.choices.map((parameter) => el('td', {}, [choiceList(parameter, configuration)])),
                 el('td', {}, [el('label', { class: 'check-field' }, [el('input', { type: 'radio', name: 'baseline', checked: configuration.key === state.form.baseline,
                     onchange: () => { state.form.baseline = configuration.key; } }), el('span', { class: 'visually-hidden', text: configuration.key + ' is the ' }), 'Baseline'])]),
                 el('td', {}, [el('button', { type: 'button', class: 'button-secondary', 'aria-label': 'Remove ' + configuration.key, disabled: configurations.length <= 2,
@@ -888,7 +949,7 @@
                     } })]),
             ]));
             clear($('configurationEditor')).append(table('Configurations to compare',
-                ['Key', 'Label', ...state.list.parameters.map((p) => p.label), 'Baseline', el('th', {}, [el('span', { class: 'visually-hidden', text: 'Remove' })])], rows));
+                ['Key', 'Label', ...[...state.list.parameters, ...state.list.choices].map((p) => p.label), 'Baseline', el('th', {}, [el('span', { class: 'visually-hidden', text: 'Remove' })])], rows));
             $('addButton').disabled = configurations.length >= NEXT_KEYS.length;
             renderFormChecks();
         }
@@ -897,7 +958,7 @@
         function samePassagePairs(configurations) {
             const pairs = [];
             configurations.forEach((one, index) => configurations.slice(index + 1).forEach((other) => {
-                const differing = Object.keys(one.params).filter((key) => one.params[key] !== other.params[key]);
+                const differing = Object.keys(Object.assign({}, one.params, other.params)).filter((key) => one.params[key] !== other.params[key]);
                 if (differing.length === 1 && differing[0] === 'top_k'
                     && Math.min(one.params.top_k, other.params.top_k) >= one.params.max_context_blocks) pairs.push(one.key + ' and ' + other.key);
             }));
@@ -992,11 +1053,12 @@
                 renderCandidates(comparison);
                 renderCases();
             }
+            renderFailed();
             renderRuns();
         }
 
         function renderProgress() {
-            const { experiment, comparison, cases_total: total } = state.detail;
+            const { experiment, comparison, models, cases_total: total } = state.detail;
             const completed = Object.fromEntries(((comparison && comparison.configurations) || []).map((c) => [c.key, c.completed_cases]));
             clear($('progressGrid')).append(...experiment.configurations.map((c) => {
                 const done = completed[c.key] || 0;
@@ -1005,6 +1067,7 @@
                     el('div', { id }, [el('strong', { text: c.key }), ' ' + c.label + (c.key === experiment.baseline_key ? ' (baseline)' : '')]),
                     el('progress', { max: String(total), value: String(done), 'aria-labelledby': id }),
                     el('div', { class: 'muted', text: done + ' of ' + plural(total, 'case') + ' evaluated' }),
+                    el('div', { class: 'muted', text: 'Answered by ' + modelLabel(models[c.key]) }),
                 ]);
             }));
         }
@@ -1033,8 +1096,8 @@
                         + run.done + ' of ' + plural(run.total, 'case') + ' done.')
                     + ' Keep this page open; on the free plan it keeps the service awake.';
             }
-            $('budgetLine').textContent = "Today's requests: " + Object.entries(list.budget).map(([model, b]) => model + ' ' + b.used + ' / ' + b.limit).join(' · ')
-                + '. Resets ' + when(list.budget_resets_at) + '.';
+            $('budgetLine').textContent = "Today's requests: " + Object.entries(list.budget).map(([quota, b]) => quotaName(quota) + ' ' + b.used + ' / ' + b.limit
+                + ' (resets ' + when(list.budget_resets[quota]) + ')').join(' · ') + '.';
         }
 
         function renderControlled(experiment) {
@@ -1047,7 +1110,8 @@
             const facts = [['Chat model', fixed.chat_model], ['Embedding model', fixed.embed_model], ['Judge model', fixed.judge_model],
                 ['Temperature', fixed.temperature], ['System prompt', fixed.prompt_version], ['DeepEval', fixed.deepeval_version],
                 ['Dataset', fixed.dataset_version + ' (' + plural(experiment.case_ids.length, 'case') + ')'], ['Knowledge base', fixed.kb_fingerprint],
-                ['Thresholds', fixed.metrics.map((label) => metricName(label) + ' ' + score(fixed.thresholds[label])).join(', ')]];
+                ['Thresholds', fixed.metrics.map((label) => metricName(label) + ' ' + score(fixed.thresholds[label])).join(', ')],
+                ...Object.entries(fixed.models || {}).map(([key, line]) => ['Model of ' + key, line])];
             box.append(el('dl', { class: 'facts' }, facts.map(([name, value]) => el('div', {}, [el('dt', { text: name }), el('dd', { text: String(value) })]))));
         }
 
@@ -1089,7 +1153,16 @@
             }));
 
             const metrics = state.detail.experiment.metrics.filter((label) => comparison.configurations[0].metrics[label]);
+            const { models } = state.detail;
+            const note = (text) => (text ? el('span', { class: 'muted', text: ' ' + text }) : null);
             clear($('metricTable')).append(table('Metrics by configuration', ['Metric', ...columnHeads(comparison)], [
+                figureRow(comparison, 'Answered by', (c) => {
+                    const model = models[c.key];
+                    const others = model.served.filter((name) => name !== model.model);
+                    return [el('div', { class: 'model' }, [figure(model.model || model.key),
+                        note([model.provider, model.host && 'host ' + model.host, others.length && 'served by ' + others.join(', ')].filter(Boolean).join(', '))])];
+                }),
+                figureRow(comparison, 'Retrieval', (c) => [figure('top_k ' + c.params.top_k + ', context limit ' + c.params.max_context_blocks)]),
                 figureRow(comparison, 'Overall score', (c) => [figure(score(c.overall.value)), against(c, signed(c.overall.delta))]),
                 ...metrics.map((label) => figureRow(comparison, [metricName(label), el('span', { class: 'muted', text: ' (threshold ' + score(comparison.configurations[0].metrics[label].threshold) + ')' })],
                     (c) => [figure(score(c.metrics[label].mean)), c.is_baseline ? null : changeMark(c.metrics[label].change, c.metrics[label].delta)])),
@@ -1122,6 +1195,7 @@
                     whole ? null : el('span', { class: 'muted', text: ' embedding not reported' })];
             };
             $('performanceIntro').textContent = 'Costs are estimates at list prices; the free tier charges nothing. '
+                + 'A free model is shown with the price of its paid version. '
                 + (withTokens && withTokens < compared ? 'Tokens and cost cover the ' + withTokens + ' of ' + compared + ' cases whose tokens were reported everywhere. ' : '')
                 + 'Judging so far: ' + plural(judging.requests, 'request') + ', ' + (judging.unpriced.length ? 'no price set for ' + judging.unpriced.join(', ')
                     : isNumber(judging.usd) ? 'about ' + usd(judging.usd) : 'tokens not reported') + '.';
@@ -1225,6 +1299,30 @@
             ]);
         }
 
+        // --- Failed and unevaluated cases ------------------------------------------------------------------------
+
+        function failedCase(item) {
+            const { questions } = state.detail;
+            const name = [el('strong', { text: questions[item.case_id] || item.case_id }), el('span', { class: 'muted', text: ' ' + item.case_id })];
+            const reasons = item.metrics.length
+                ? item.metrics.map((m) => el('div', {}, [statusMark('fail', metricName(m.metric) + ' ' + score(m.score) + ', threshold ' + score(m.threshold)),
+                    m.reason ? el('div', { text: m.reason }) : null]))
+                : [el('div', {}, [statusMark(item.status === 'error' ? 'error' : 'muted', item.status === 'error' ? 'Error' : 'Not evaluated'),
+                    item.reason ? el('div', { text: capital(namedMetrics(item.reason)) }) : null])];
+            return el('li', {}, [...name, ...reasons]);
+        }
+
+        function renderFailed() {
+            const { experiment, failed_cases: failed } = state.detail;
+            const affected = experiment.configurations.filter((c) => failed[c.key].length);
+            $('failedSection').hidden = !affected.length;
+            clear($('failed')).append(...affected.map((c) => el('details', { open: state.openFailed.has(c.key),
+                ontoggle: (event) => { if (event.target.open) state.openFailed.add(c.key); else state.openFailed.delete(c.key); } }, [
+                el('summary', { text: c.key + ' · ' + c.label + ': ' + plural(failed[c.key].length, 'case') }),
+                el('ul', { class: 'score-list' }, failed[c.key].map(failedCase)),
+            ])));
+        }
+
         // --- Runs ------------------------------------------------------------------------------------------------
 
         function renderRuns() {
@@ -1242,12 +1340,17 @@
                 el('td', { class: 'num', text: run.commit || '—' }),
                 el('td', { class: 'num', text: run.prompt_version || '—' }),
                 el('td', { class: 'num', text: run.dataset_version || '—' }),
-                el('td', { class: 'num' }, model(run.chat_model, run.served_models.answer)),
+                el('td', { class: 'model' }, [...model(run.answer_model ? run.answer_model.model : run.chat_model, run.served_models.answer),
+                    run.answer_model ? el('div', { class: 'muted', text: run.answer_model.provider + (run.answer_model.host ? ', host ' + run.answer_model.host : '') }) : null]),
+                el('td', { class: 'num', text: 'top_k ' + run.top_k + ', limit ' + run.max_context_blocks }),
+                el('td', { class: 'num', text: isNumber(run.latency_ms) ? run.latency_ms.toLocaleString() + ' ms' : '—' }),
+                el('td', { class: 'num', text: isNumber(run.answer_tokens.input) ? run.answer_tokens.input.toLocaleString() + ' / ' + run.answer_tokens.output.toLocaleString() : 'not reported' }),
                 el('td', { class: 'num' }, model(run.judge_model, run.served_models.judge)),
-                el('td', { class: 'num' }, Object.entries(run.requests).map(([name, count]) => el('div', { text: name + ' ' + count }))),
+                el('td', { class: 'num' }, Object.entries(run.requests).map(([name, count]) => el('div', { text: quotaName(name) + ' ' + count }))),
             ]));
             clear($('runs')).append(table('Evaluation runs of this experiment, newest first',
-                ['Batch', 'Configuration', 'Status', 'Cases', 'Started', 'Duration', 'Where', 'Commit', 'Prompt', 'Dataset', 'Chat model', 'Judge', 'Requests'], rows));
+                ['Batch', 'Configuration', 'Status', 'Cases', 'Started', 'Duration', 'Where', 'Commit', 'Prompt', 'Dataset', 'Chat model', 'Retrieval', 'Mean latency',
+                    'Mean tokens, in / out', 'Judge', 'Requests'], rows));
         }
 
         // --- Batches, and the other actions ---------------------------------------------------------------------------
@@ -1265,16 +1368,20 @@
             notice('');
             const experiment = state.detail.experiment;
             const request = $('maxCases').value ? { max_cases: Number($('maxCases').value) } : {};
+            if ($('withReasons').checked) request.include_reason = true;
             const path = experimentPath(experiment.id, '/batches');
             const { status, body: plan } = await api('POST', path, Object.assign({ dry_run: true }, request));
             if (status !== 200) { notice(plan.detail || "Can't plan a batch right now.", 'error'); return; }
             const models = Object.entries(plan.estimate.requests).map(([model, count]) => {
                 const budget = plan.budget[model];
-                return el('li', { text: count + ' on ' + model + (budget ? ' (' + (budget.limit - budget.used - count) + ' of ' + budget.limit + ' left today after this batch)' : ' (not budgeted)') });
+                return el('li', { text: count + ' on ' + quotaName(model) + (budget ? ' (' + (budget.limit - budget.used - count) + ' of ' + budget.limit + ' left today after this batch, resets '
+                    + when(plan.budget_resets[model]) + ')' : ' (not budgeted)') });
             });
+            const provider = Object.keys(plan.estimate.requests).some((quota) => quota.startsWith('openrouter:')) ? '' : 'Gemini ';
             confirmThen('Start batch ' + plan.batch + '?', [
                 el('p', { text: plural(plan.case_count, 'case') + ' under ' + plural(plan.runs.length, 'configuration') + ' (' + plan.runs.map((run) => run.configuration_key).join(', then ')
-                    + '): about ' + plan.estimate.total + ' Gemini requests, about ' + plan.estimate.minutes + ' minutes.' }),
+                    + '): about ' + plan.estimate.total + ' ' + provider + 'requests, about ' + plan.estimate.minutes + ' minutes'
+                    + (plan.include_reason ? ", with the judge's reasons." : '.') }),
                 el('ul', {}, models),
                 el('p', { text: plan.cases_left ? plural(plan.cases_left, 'case') + ' will be left for a later batch.' : 'This finishes the experiment, if every case is evaluated.' }),
                 experiment.status === 'draft' ? el('p', { text: "After this, the experiment's cases, metrics and configurations can't be changed." }) : null,

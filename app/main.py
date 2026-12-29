@@ -25,14 +25,15 @@ from .core.config import get_settings
 from .core.database import db
 from .models.requests import SeedRequest, AnswerRequest, EvaluationRunRequest
 from .models.responses import SeedResponse, AnswerResponse, HealthResponse
+from .services.llm.registry import announce_fallback, visitor_fallback
 from .services.rag import rag_service
 from .data.default_documents import DEFAULT_DOCUMENTS
 # AI Evaluation (admin only). None of these import DeepEval; a run does, in the background.
-from .evaluation import runner as evaluation_runner
+from .evaluation import quotas, runner as evaluation_runner
 from .evaluation.dataset import DatasetError, load_dataset
 from .evaluation.manager import manager as evaluation_manager
 from .evaluation.metrics import deepeval_installed
-from .evaluation.scoring import budget_status, quota_day_start
+from .evaluation.scoring import budget_status
 from .evaluation.store import EvaluationStore, effective_status, utc_now
 from .experiments.routes import create_router as create_experiments_router
 from .experiments.runner import Lab
@@ -160,6 +161,8 @@ async def lifespan(app: FastAPI):
     # tracing stays off with one warning.
     observability.setup(settings)
     warn_if_seed_unprotected()
+    # Stops the start when the model list or the fallback for visitors is set wrongly.
+    announce_fallback(settings)
 
     try:
         # Initialize database connection
@@ -171,7 +174,7 @@ async def lifespan(app: FastAPI):
         logger.info("Application startup completed successfully")
         
     except Exception as e:
-        logger.error(f"Application startup failed: {e}")
+        logger.error(f"Application startup failed: {observability.error_label(e)}")
         raise
     
     yield
@@ -359,7 +362,10 @@ async def list_evaluations(request: Request):
         dataset = load_dataset().summary()
     except DatasetError:
         dataset = None
-    used = evaluation_store.requests_since(quota_day_start(now))
+    # OpenRouter's free models have a budget once its key is set. The page shows the
+    # application's own count; a run's checks also ask OpenRouter for its count.
+    shared = quotas.shown(settings)
+    used = quotas.used_today(evaluation_store, now, shared)
     return {
         "runs": runs,
         "active_run_id": active["id"] if active else None,
@@ -369,7 +375,7 @@ async def list_evaluations(request: Request):
         ),
         "dataset": dataset,
         "runs_enabled": deepeval_installed(),
-        "budget": budget_status(used, settings.eval_daily_budgets),
+        "budget": budget_status(used, quotas.budgets(settings, shared)),
         "defaults": {
             "metrics": list(settings.eval_metric_labels),
             "thresholds": settings.eval_thresholds(),
@@ -471,10 +477,10 @@ async def health_check():
         )
         
     except Exception as e:
-        logger.error(f"Health check failed: {e}")
+        logger.error(f"Health check failed: {observability.error_label(e)}")
         raise HTTPException(
             status_code=503,
-            detail=f"Service unavailable: {str(e)}"
+            detail=f"Service unavailable: {observability.error_label(e)}"
         )
 
 
@@ -529,10 +535,10 @@ async def seed_documents(request: SeedRequest = SeedRequest()):
         return SeedResponse(inserted=result.inserted, removed=result.removed)
         
     except Exception as e:
-        logger.error(f"Seeding failed: {e}")
+        logger.error(f"Seeding failed: {observability.error_label(e)}")
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to seed documents: {str(e)}"
+            detail=f"Failed to seed documents: {observability.error_label(e)}"
         )
 
 
@@ -548,13 +554,16 @@ async def answer_question(request: AnswerRequest):
     4. Return answer with citations and debug info
     """
     try:
-        logger.info(f"Processing query: '{request.query[:100]}...'")
+        # The length only: what visitors ask never reaches the log.
+        logger.info(f"Processing query of {len(request.query)} characters")
         
-        # Process query through RAG pipeline
-        result = await rag_service.answer_query(
-            query=request.query,
-            top_k=request.top_k
-        )
+        # Process query through RAG pipeline. Only here may another model answer
+        # when the configured one can't.
+        with visitor_fallback(settings):
+            result = await rag_service.answer_query(
+                query=request.query,
+                top_k=request.top_k
+            )
         
         # Convert to response model
         response = AnswerResponse(
@@ -572,10 +581,10 @@ async def answer_question(request: AnswerRequest):
         return response
         
     except Exception as e:
-        logger.error(f"Query processing failed: {e}")
+        logger.error(f"Query processing failed: {observability.error_label(e)}")
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to process query: {str(e)}"
+            detail=f"Failed to process query: {observability.error_label(e)}"
         )
 
 
@@ -596,7 +605,7 @@ async def not_found_handler(request, exc):
 @app.exception_handler(500)
 async def internal_error_handler(request, exc):
     """Handle 500 errors."""
-    logger.error(f"Internal server error: {exc}")
+    logger.error(f"Internal server error: {observability.error_label(exc)}")
     return JSONResponse(
         status_code=500,
         content={

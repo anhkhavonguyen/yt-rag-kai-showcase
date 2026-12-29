@@ -242,6 +242,89 @@ ANTHROPIC_CHAT_MODEL=claude-3-haiku-20240307
 OPENAI_API_KEY=your_openai_key
 ```
 
+### Chat models
+
+The settings above name the **configured chat model**. It answers every visitor first. The application also has a list of more models, for three purposes:
+- the [AI Experiment Lab](#-ai-experiment-lab) compares them on the same questions;
+- a free one steps in for visitors when the configured model can't answer (see [Fallback for visitors](#fallback-for-visitors));
+- you can try one from the command line.
+
+Embeddings and the judge always keep their own configured models.
+
+| Key | Model | Provider and host | Status |
+|---|---|---|---|
+| `default` | The configured chat model | The configured provider | Always available |
+| `gemini-3.5-flash-lite` | Gemini 3.5 Flash-Lite | Gemini API, with the existing key | Free tier. Needs `OPENAI_BASE_URL` to be the Gemini API |
+| `gemma-4-31b` | `google/gemma-4-31b-it:free` | OpenRouter, on Google AI Studio | Free, needs an OpenRouter key |
+| `nemotron-3.5-super-vl` | `nvidia/nemotron-3.5-super-vl:free` | OpenRouter, on NVIDIA | Free, needs an OpenRouter key |
+| `llama-4-scout` | `meta-llama/llama-4-scout` | OpenRouter | Blocked: it has no free version |
+| `qwen4-35b-a3b` | `qwen/qwen4-35b-a3b` | OpenRouter | Blocked: it has no free version |
+
+**OpenRouter is a gateway, not a model.** It passes a request on to a company that runs the model, called the host. Several hosts can run the same model with different settings, so each entry fixes one host, and OpenRouter may not switch to another host or model. Free models come and go, so check them before an experiment.
+
+```bash
+python -m app.services.llm list             # every model, and whether it can be used
+python -m app.services.llm list --check     # does it still exist, is it still free, what is left today
+python -m app.services.llm ask gemma-4-31b "What can Kai do?"   # shows the requests, then asks
+```
+
+`list` and `--check` make no model request. The key and its limits: [DEPLOYMENT.md → OpenRouter](DEPLOYMENT.md#8-optional-openrouter-free-models).
+
+**Add or change a model** with `LLM_MODELS`, a JSON object on one line. This adds a smaller Gemma:
+
+```env
+LLM_MODELS={"gemma-4-26b": {"label": "Gemma 4 26B (OpenRouter, free)", "provider": "openrouter", "model": "google/gemma-4-26b-a4b-it:free", "host": "google-ai-studio", "reasoning": "off", "json": "object", "tools": true}}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `provider` | required | `openrouter` or `google` (the Gemini API). An address is never accepted, so a key can't reach the wrong provider |
+| `model` | required | The exact model ID. Routers such as `openrouter/free` and names with "latest" are refused, because they don't always mean the same model |
+| `host` | needed for OpenRouter | The host's slug, as OpenRouter's page of the model shows it |
+| `label` | the key | The name shown in the lab |
+| `temperature` | the application's 0.1 | |
+| `max_output_tokens` | `1000` | Reasoning counts too |
+| `timeout_seconds` | `60` | For one request |
+| `max_retries` | `1` | `0` or `1` |
+| `reasoning` | the provider's default | `off`, `low`, `medium` or `high` |
+| `json` | `none` | `schema`, `object` or `none`: how reliably the model replies in JSON |
+| `tools` | `false` | Whether it can call tools |
+| `price` | none | `{"input": ..., "output": ...}` in USD per million tokens, for estimates. For a free model, the price of its paid version |
+
+An entry with the key of a built-in model changes only the given fields. A wrong entry stops the application from starting, with a message that names the entry and the field. Models that cost money stay blocked unless `OPENROUTER_ALLOW_PAID=true`.
+
+**When a model fails,** the log, the traces and the lab name one of six kinds, and never the provider's text:
+
+| Kind | Cause | Retried |
+|---|---|---|
+| `not_configured` | No key, or the provider refuses it | No |
+| `busy` | Rate limit that ends within 60 seconds | Once |
+| `quota` | The day's requests or the credits are used up | No |
+| `timeout` | The time limit was reached | No |
+| `unavailable` | Provider, host or model can't be reached | Once. Not if the model is gone |
+| `error` | Anything else, including a reply without text | No |
+
+The retry waits as long as the provider asks, or 20 seconds. The configured model keeps `OPENAI_MAX_RETRIES`.
+
+#### Fallback for visitors
+
+When the configured chat model can't answer a visitor, the models in `CHAT_FALLBACK_MODELS` are asked in their order. Each gets the same prompt and passages, and the first answer is used. If none answers, the visitor gets the retrieved passages.
+
+```env
+CHAT_FALLBACK_MODELS=gemini-3.5-flash-lite              # the built-in value; needs no further key
+CHAT_FALLBACK_MODELS=gemini-3.5-flash-lite,gemma-4-31b  # two, in this order
+CHAT_FALLBACK_MODELS=off                                # none: visitors get the passages at once
+```
+
+- **When it helps:** mostly after the free daily quota of `gemini-3.5-flash` is used up. `gemini-3.5-flash-lite` has its own, larger one.
+- **It shares that quota with the judge** of [AI Evaluation](#️-ai-evaluation-judged-by-a-model), which uses the same model.
+- **Nobody waits for a rate limit.** While a fallback is active, no chat model is asked twice, and none after 40 seconds.
+- **Only free models are accepted,** because anyone can ask questions on the public page.
+- **Privacy:** the built-in fallback sends questions to no new company, as Google already receives them for the embedding. An OpenRouter model in the list sends visitors' questions to OpenRouter and to that model's host, which may keep or train on them.
+- **Evaluation, experiments and commands never use it.** They get the model they name, or a failure.
+
+The log names the active fallback at the start, and each answer's model. In Datadog, filter traces by the tag `fallback:true`.
+
 ### RAG Parameters
 
 Adjust in `app/core/config.py`:
@@ -320,6 +403,7 @@ yt-rag/
 │   ├── services/
 │   │   ├── embedding.py   # AI provider abstraction
 │   │   ├── rag.py        # RAG pipeline logic
+│   │   ├── llm/          # Chat models from several providers (python -m app.services.llm)
 │   │   └── chunker.py    # Text processing utilities
 │   ├── evaluation/       # AI Evaluation: model-judged runs (python -m app.evaluation)
 │   │   └── datasets/     # The evaluation cases (kai_profile.json)
@@ -468,7 +552,7 @@ The proposal, spec, design and task list are in [`openspec/changes/datadog-rag-e
 |---|---|
 | **Why** | To see whether a change to the prompt, model, embeddings or `top_k` made answers better or worse, measured rather than guessed |
 | **What it scores** | **Faithfulness**: are the answer's claims backed by the passages? A made-up fact fails it. **Contextual recall**: did retrieval find what the answer needs? Two more metrics can be turned on |
-| **Judge** | `gemini-3.5-flash-lite`, the lowest-cost Gemini model, on its own free quota, so it never uses up visitors' chat quota |
+| **Judge** | `gemini-3.5-flash-lite`, the lowest-cost Gemini model, on its own free quota, separate from the configured chat model's. The [fallback for visitors](#fallback-for-visitors) uses the same quota |
 | **Dataset** | 31 questions about Kai, with answers checked against the profile, including 4 the profile can't answer. A 6-case `smoke` subset for routine runs |
 | **Cost** | About 35 Gemini requests for a smoke run and 182 for all 31 cases. Daily budgets per model refuse or stop a run before it uses up the free quota |
 | **Where to run it** | The **AI Evaluation** admin page (`/admin/evaluation`) or the command line (`python -m app.evaluation`) |
@@ -562,7 +646,7 @@ Each run records the thresholds and settings it used, so later changes never rew
 Everything runs on Gemini's **free tier**, with no billing:
 - **Use an AI Studio key from a project without billing.** On a project with billing turned on, the same requests are charged. AI Studio shows which tier a key is on. The app can't tell.
 - **The free limits are small, set per model, and not fixed.** Google publishes no fixed free-tier figures; check yours in AI Studio. Reports from late 2026 put `gemini-3.5-flash`, the chat model, at about 20 requests a day for the whole project, visitors included, and `gemini-3.5-flash-lite` at about 500. Daily quotas reset at midnight Pacific time.
-- **Why the judge is `gemini-3.5-flash-lite`.** It is the lowest-cost Gemini model, with the largest free daily quota, and its quota is separate from the chat model's, so judging never uses up visitors' chat quota. It is a different model from the chat model, which lowers the bias of a model grading its own answers.
+- **Why the judge is `gemini-3.5-flash-lite`.** It is the lowest-cost Gemini model, with the largest free daily quota, and its quota is separate from the configured chat model's. The built-in [fallback for visitors](#fallback-for-visitors) is the same model, though, so judging and fallback answers share that quota: the budget of 400 leaves about 100 requests a day for visitors. It is a different model from the chat model, which lowers the bias of a model grading its own answers.
 - **Data use.** On the free tier Google may use prompts and responses to improve its products. Evaluation prompts hold only Kai's public profile text and the dataset's questions; visitor questions are never judged.
 
 **Requests per run** (default metrics, reasons off; reasons on in brackets):
@@ -612,7 +696,7 @@ The run records the model it used, so the dashboard's comparison shows the chang
 
 **When the server can't run evaluations.** DeepEval goes into the Render image only if it fits the free instance's 512 MB. If it doesn't, the dashboard still shows every run, and its Run controls are replaced by the CLI command.
 
-**What a run does.** Each case is answered by the same pipeline as `/answer`: the same retrieval, prompt, chat model and fallback, with the same live answer checks. The only difference is that the run also keeps every passage the model was given, which faithfulness and contextual recall need. Cases are evaluated one at a time, at least `EVAL_REQUEST_INTERVAL_SECONDS` apart, and each result is stored as soon as it's ready. Nothing is judged on visitors' questions.
+**What a run does.** Each case is answered by the same pipeline as `/answer`: the same retrieval, prompt and chat model, with the same live answer checks. There are two differences. When the chat model fails, no [fallback model](#fallback-for-visitors) is asked, so every score belongs to the model the run names. And the run also keeps every passage the model was given, which faithfulness and contextual recall need. Cases are evaluated one at a time, at least `EVAL_REQUEST_INTERVAL_SECONDS` apart, and each result is stored as soon as it's ready. Nothing is judged on visitors' questions.
 
 **When a run stops early.** It finishes as `partial`, and the remaining cases are recorded as not evaluated with the reason:
 - `stopped early: daily budget reached for <model>`: a model's daily budget ran out;
@@ -645,13 +729,13 @@ The run records the model it used, so the dashboard's comparison shows the chang
 
 ## 🔬 AI Experiment Lab
 
-An evaluation run scores one configuration. An experiment compares several: the same questions, the same models and prompt, and only the chosen parameters changed. It answers "is B better than A?" with a fixed set of rules, and says so when the data can't tell.
+An evaluation run scores one configuration. An experiment compares several: the same questions, judge and prompt, and only the chosen parameters changed. It answers "is B better than A?" with a fixed set of rules, and says so when the data can't tell.
 
 | | |
 |---|---|
 | **Where** | The **AI Experiment Lab** admin page (`/admin/experiments`), or `python -m app.experiments` |
 | **Setup** | Run [`sql/experiment_schema.sql`](sql/experiment_schema.sql) once in Supabase, after `sql/eval_schema.sql`. Until then the rest of the app works as before |
-| **What can vary** | `top_k` (chunks retrieved) and the context limit (the most passages the model is given), each 1 to 20 |
+| **What can vary** | `top_k` (chunks retrieved) and the context limit (the most passages the model is given), each 1 to 20, and the [chat model](#chat-models) |
 | **What it reuses** | The dataset, pipeline, judge, budgets and result tables of [AI Evaluation](#️-ai-evaluation-judged-by-a-model). An experiment's runs are ordinary evaluation runs with a link to the experiment |
 | **What it doesn't touch** | Visitors' answers and the knowledge base. A winning configuration is reported, never applied |
 
@@ -706,9 +790,38 @@ A **batch** takes as many cases as today's `EVAL_DAILY_BUDGETS` allow and runs t
 - **Batches and evaluation runs share the budgets,** and only one runs at a time. **At most N cases** (`--max-cases`) leaves room for other runs.
 - **Keep the page open** while a batch runs: on Render's free plan it keeps the service awake.
 
+### Compare chat models
+
+The **Model comparison** template fills in one configuration per available free model, with the configured chat model as the baseline. All of them get the same passages, prompt and judge.
+
+1. For Gemma and Nemotron, add an [OpenRouter key](DEPLOYMENT.md#8-optional-openrouter-free-models). Without one, the template compares the configured model with Gemini 3.5 Flash-Lite. A model that can't be used stays in the list with the reason.
+2. Run `python -m app.services.llm list --check` to see which models still exist, are still free, and what is left today.
+3. Create the experiment from the template. Start with `smoke`, then use all cases.
+
+**Requests and days,** with all four metrics and the default budgets. In brackets: with the judge's reasons.
+
+| Compared models | Cases | Flash | Flash-Lite | OpenRouter | Judge | Days | Minutes |
+|---|---|---|---|---|---|---|---|
+| Flash, Flash-Lite | `smoke` (6) | 6 | 6 | 0 | 80 (124) | 1 | 10 (15) |
+| Flash, Flash-Lite, Gemma, Nemotron | `smoke` (6) | 6 | 6 | 12 | 160 (248) | 1 | 21 (30) |
+| Flash, Flash-Lite, Gemma, Nemotron | All 31 | 31 | 31 | 62 | 836 (1300) | 4 | 108 (155) |
+| Gemma, Nemotron | All 31 | 0 | 0 | 62 | 418 (650) | 2 | 54 (77) |
+
+- **Each quota counts for itself,** and the scarcest one decides how many cases fit into a batch. Here that is Flash with 10 requests a day. Flash-Lite's answers and the judge share one quota.
+- **All free OpenRouter models share one quota:** 50 requests a day, of which evaluation uses at most 45 (`openrouter:free` in `EVAL_DAILY_BUDGETS`). Its day starts at midnight UTC, Gemini's at midnight Pacific. Retries count too.
+- **Minutes** are the least a comparison takes, because requests start 6 seconds apart. Embeddings, one per answer, aren't listed.
+- **Before each batch,** the lab checks that every OpenRouter model still exists on its host and is still free. If one was withdrawn, the experiment can't continue, and its stored results stay readable.
+
+**What the result does and doesn't say:**
+
+- **It compares configured models, not models as such.** The configured Gemini model may reason by default, while Gemma and Nemotron run with reasoning turned off. The page shows each model's settings.
+- **The judge is a Gemini model** and may prefer the style of Gemini or Gemma, both from Google. If the judge's own model is compared too, it scores its own answers, and the page says so. Read at least five cases side by side before you decide.
+- **A model's answers can fail.** Free models can be overloaded or slow. Such a case isn't scored as a bad answer. It stays pending, and the next batch tries it again.
+- **31 cases are few.** Small differences are noise, as the verdicts below take into account.
+
 ### Controlled variables
 
-The first batch freezes what must stay the same: the chat, embedding and judge models, the temperature, the system prompt, the DeepEval version, the dataset, the knowledge base, the metrics and the thresholds. If one has changed, the next batch is refused and names it, before any model request. The threshold settings are the exception: a started experiment keeps its own.
+The first batch freezes what must stay the same: the configured chat model, the embedding and judge models, the temperature, the system prompt, the DeepEval version, the dataset, the knowledge base, the metrics and the thresholds. If one has changed, the next batch is refused and names it, before any model request. The threshold settings are the exception: a started experiment keeps its own. A model comparison also freezes each compared model's ID, host and settings.
 
 Three differences only give a warning: another Git commit, runs made both on the server and from the command line, and another model reported by the provider under the same name.
 
@@ -728,15 +841,19 @@ All figures cover only the cases that every configuration has completed.
 | No clear difference | No metric changed clearly |
 | Mixed | Anything else. You decide the trade-off |
 
+"No real difference" never applies to configurations with different chat models: the same passages can lead to different answers.
+
 The **leading** configuration is the better one with the highest overall score. A tie goes to the one using fewer tokens.
+
+**Failed and unevaluated cases** are listed per configuration, with the metrics below their threshold or the kind of failure. To see why the judge gave a score, start the batch **with the judge's reasons** (`--reasons`). That takes about half as many judge requests again.
 
 ### Latency, tokens and cost
 
 - **Latency** covers embedding, search and generation, without judging. Look at the median: one slow request distorts the average of a few cases.
 - **Tokens** come from the provider. What it doesn't report is shown as "not reported", never as zero.
-- **Cost** is an estimate at list prices, per 1,000 answers. The free tier charges nothing. Judging is shown separately, because production doesn't pay for it.
+- **Cost** is an estimate at list prices, per 1,000 answers. The free tier charges nothing. A free OpenRouter model is shown with the price of its paid version. Judging is shown separately, because production doesn't pay for it.
 
-`EVAL_MODEL_PRICES` holds the prices in USD per million tokens. Setting it replaces the whole list, so include every model you use. The defaults are Google's list prices from 1 January 2027:
+`EVAL_MODEL_PRICES` holds the prices in USD per million tokens. Setting it replaces the whole list, so include every Gemini model you use. OpenRouter models have their price in the [model list](#chat-models), and an entry here takes precedence. The defaults are Google's list prices from 1 January 2027:
 
 | Model | Input | Output |
 |---|---|---|
@@ -751,6 +868,7 @@ python -m app.experiments list
 python -m app.experiments show 1                 # progress and comparison
 python -m app.experiments run 1                  # next batch: shows the estimate, then asks
 python -m app.experiments run 1 --max-cases 1 --yes
+python -m app.experiments run 1 --reasons        # the judge explains its scores
 ```
 
 `run` exits with `0` when every case of the batch was evaluated, `2` when some weren't, and `1` when it couldn't start, failed or was interrupted. Use it when the server can't run evaluations. The results appear on the page either way. Create experiments on the page.
@@ -761,7 +879,7 @@ python -m app.experiments run 1 --max-cases 1 --yes
 - Try one case first, and check that A, B and C gave the model 4, 6 and 8 passages.
 - C gives the model 8 of the 10 documents. A larger knowledge base may behave differently.
 
-**Later experiments** (prompts, chunking, models, hybrid search, reranking) each need a new parameter and the pipeline step that honors it. The tables, batches and comparison stay. The [design](openspec/changes/ai-experiment-lab/design.md) explains each decision.
+**Later experiments** (prompts, chunking, hybrid search, reranking) each need a new parameter and the pipeline step that honors it. The tables, batches and comparison stay. The [design](openspec/changes/ai-experiment-lab/design.md) explains each decision.
 
 ## 🤖 Agent Orchestrator
 

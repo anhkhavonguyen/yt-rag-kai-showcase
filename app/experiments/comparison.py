@@ -11,7 +11,7 @@ from statistics import mean, median
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from ..core.usage import ANSWER, EMBEDDING, JUDGE
-from ..evaluation.scoring import summarize
+from ..evaluation.scoring import EVALUATED, summarize
 from .parameters import BY_KEY
 from .planner import evaluated_results
 
@@ -82,6 +82,10 @@ def _tokens(result: Result, role: str) -> Optional[Tuple[int, int]]:
     return sum(pair[0] for pair in counts), sum(pair[1] for pair in counts)
 
 
+def answer_tokens(result: Result) -> Optional[Tuple[int, int]]:
+    return _tokens(result, ANSWER)
+
+
 def _entries(results: Sequence[Result], role: str) -> List[Mapping[str, Any]]:
     return [entry for result in results for entry in (result.get("usage") or {}).get(role) or []]
 
@@ -149,6 +153,17 @@ def served_models(results: Sequence[Result]) -> Dict[str, List[str]]:
     return {role: sorted(models) for role, models in served.items()}
 
 
+def _served_under_one_name(results: Sequence[Result]) -> Dict[Tuple[str, str], List[str]]:
+    """{(role, configured model): the models that served it}, sorted. Configurations may differ in the model."""
+    served: Dict[Tuple[str, str], Set[str]] = {}
+    for result in results:
+        for role, entries in (result.get("usage") or {}).items():
+            for entry in entries:
+                if entry.get("served_model"):
+                    served.setdefault((role, entry["model"]), set()).add(entry["served_model"])
+    return {name: sorted(models) for name, models in served.items()}
+
+
 def provenance_warnings(runs: Sequence[Mapping[str, Any]], results: Sequence[Result]) -> List[str]:
     """Differences between the runs that aren't controlled, so they are only reported."""
     warnings = []
@@ -159,7 +174,7 @@ def provenance_warnings(runs: Sequence[Mapping[str, Any]], results: Sequence[Res
         warnings.append("Some runs were made by the server and others from the command line, "
                         "so their latencies aren't comparable.")
     names = {ANSWER: "Answers", EMBEDDING: "Embeddings", JUDGE: "Scores"}
-    for role, models in served_models(results).items():
+    for (role, _), models in _served_under_one_name(results).items():
         if len(models) > 1:
             warnings.append(f"{names.get(role, role)} came from different models under the same configured name: "
                             f"{', '.join(models)}.")
@@ -170,7 +185,9 @@ def provenance_warnings(runs: Sequence[Mapping[str, Any]], results: Sequence[Res
 
 
 def _acts_through_context_only(params: Mapping[str, Any], baseline: Mapping[str, Any]) -> bool:
-    return all(key in BY_KEY and BY_KEY[key].context_only for key in params if params[key] != baseline.get(key))
+    """Whether the two can differ only in their passages. A chosen model isn't in BY_KEY, so it can't be the case."""
+    return all(key in BY_KEY and BY_KEY[key].context_only
+               for key in {*params, *baseline} if params.get(key) != baseline.get(key))
 
 
 def verdict(compared: int, changes: Mapping[str, str], newly_passing: int, newly_failing: int,
@@ -209,6 +226,34 @@ def _leading(candidates: Sequence[Mapping[str, Any]]) -> Optional[str]:
 
     better = [candidate for candidate in candidates if candidate["verdict"]["key"] == BETTER]
     return min(better, key=rank)["key"] if better else None
+
+
+# --- Failed cases ----------------------------------------------------------------------------
+
+
+def failed_cases(experiment: Mapping[str, Any], runs: Sequence[Mapping[str, Any]],
+                 results: Sequence[Result]) -> Dict[str, List[Dict[str, Any]]]:
+    """{configuration key: its cases that failed or weren't evaluated, with why}, in the experiment's order.
+
+    A case counts with its evaluated result, as in the comparison, else with its
+    latest attempt. Cases that were never tried are left out.
+    """
+    keys = [configuration["key"] for configuration in experiment["configurations"]]
+    evaluated = evaluated_results(keys, runs, results)
+    configuration_of = {run["id"]: run["configuration_key"] for run in runs}
+    latest = {(configuration_of.get(result["run_id"]), result["case_id"]): result for result in results}
+    failed: Dict[str, List[Dict[str, Any]]] = {key: [] for key in keys}
+    for key in keys:
+        for case_id in experiment["case_ids"]:
+            result = evaluated[key].get(case_id) or latest.get((key, case_id))
+            if result is None or (result["status"] == EVALUATED and result["passed"]):
+                continue
+            below = [{"metric": label, "score": entry["score"], "threshold": entry.get("threshold"),
+                      "reason": entry.get("reason")}
+                     for label, entry in result["scores"].items() if "score" in entry and not entry.get("passed")]
+            failed[key].append({"case_id": case_id, "status": result["status"], "reason": result.get("reason"),
+                                "metrics": below})
+    return failed
 
 
 # --- The comparison ------------------------------------------------------------------------
