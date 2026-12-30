@@ -38,43 +38,43 @@
 
 ## 3. Agents
 
-- [ ] 3.1 Add `app/agents/state.py` with the structured findings, the graph state and the pure routing function (D4, D5). Verify in `tests/test_agent_routing.py` with a table of every verdict, first and second draft, and before and after 45 seconds.
-- [ ] 3.2 Add `AgentRun`: request counts and caps, steps and clock, with each model request going through the provider layer and its gate (D5 to D7). Verify that a request over the cap isn't sent, that a 429 of the agents' model isn't repeated, and that waiting at the gate doesn't count as elapsed time.
-- [ ] 3.3 Add `app/agents/tools.py`: one MCP client per question, a tool span per call, and conversion of the listed tools to the model's tool format. Verify that a search's embedding and retrieval spans appear under its tool span, and that a refused call marks its span as failed.
-- [ ] 3.4 Add the Researcher (D4). Verify in `tests/test_agent_researcher.py` that:
+- [x] 3.1 Add `app/agents/state.py` with the structured findings, the graph state and the pure routing function (D4, D5). Verify in `tests/test_agents.py` with a table of every verdict, first and second draft, and before and after 45 seconds.
+- [x] 3.2 Add `AgentRun`: request counts and caps, steps and clock, with each model request going through the provider layer and its gate (D5 to D7). Verify that a request over the cap isn't sent, that a 429 of the agents' model isn't repeated, and that waiting at the gate doesn't count as elapsed time.
+- [x] 3.3 Add `app/agents/tools.py`: one MCP client per question, a tool span per call, and conversion of the listed tools to the model's tool format. Verify that a search's embedding and retrieval spans appear under its tool span, and that a refused call marks its span as failed.
+- [x] 3.4 Add the Researcher (D4). Verify in `tests/test_agents.py` that:
   - without further calls, the evidence equals the passages `answer_with_passages` gives the model for the same search results;
   - 6 requested calls lead to 3;
   - new passages are added after the first ones, without duplicates, up to 8;
   - a call with the arguments of an earlier one isn't made again;
   - a failed model request or malformed tool arguments keep the first evidence;
   - on a retry, the first search isn't repeated and the reasons reach the model.
-- [ ] 3.5 Add the Answerer and the Reviewer (D4). Verify in `tests/test_agent_reviewer.py` that:
+- [x] 3.5 Add the Answerer and the Reviewer (D4). Verify in `tests/test_agents.py` that:
   - the Answerer uses the chosen model, and the Reviewer the agents' model;
   - a made-up citation or Markdown gives `rewrite` without a model request;
   - `rewrite` and `research` carry at most 3 reasons;
   - invalid JSON, an unknown verdict and a failed request give `unreviewed`.
-- [ ] 3.6 Add `app/agents/graph.py` and `app/agents/service.py`, which returns an `AnswerOutcome` with the review, the requests per model, and the steps with their tool calls, verdicts and reasons (D5). Turn LangSmith off before the import (D9). Verify in `tests/test_agent_graph.py` every scenario of `specs/multi-agent-answering/spec.md` about the flow, the retry, the caps, failures, citations and memory, including that:
+- [x] 3.6 Add `app/agents/graph.py` and `app/agents/service.py`, which returns an `AnswerOutcome` with the review, the requests per model, and the steps with their tool calls, verdicts and reasons (D5). Turn LangSmith off before the import (D9). Verify in `tests/test_agents.py` every scenario of `specs/multi-agent-answering/spec.md` about the flow, the retry, the caps, failures, citations and memory, including that:
   - the longest path makes 2 requests to the chosen model, 4 to the agents' model and 7 tool calls;
   - LangSmith tracing is off even with its variables set to `true`.
-- [ ] 3.7 Record the trace of D10, with the live answer checks on the root span. Verify in `tests/test_agent_observability.py` the span tree for an approved and a rewritten answer, 3 and 5 LLM spans with provider and model, the `review_status` and `retried` tags, the counts of model retries and tool failures, and that with text capture off no question, query, passage, draft or reason appears.
-- [ ] 3.8 Add a contract test for what the code relies on in both libraries: in-process client, output schemas, read-only markers, context reaching the tools, and `StateGraph` routing. Verify that it passes with sockets blocked.
-- [ ] 3.9 Document the pipeline in the README: the diagram, what each agent does, the table of requests per path, and what each review status means. Verify that the numbers equal the constants in the code.
+- [x] 3.7 Record the trace of D10, with the live answer checks on the root span. Verify in `tests/test_agents.py` the span tree for an approved and a rewritten answer, 3 and 5 LLM spans with provider and model, the `review_status` and `retried` tags, the counts of model retries and tool failures, and that with text capture off no question, query, passage, draft or reason appears.
+- [x] 3.8 Add a contract test for what the code relies on in both libraries: in-process client, output schemas, read-only markers, context reaching the tools, and `StateGraph` routing. Verify that it passes with sockets blocked.
+- [x] 3.9 Document the pipeline in the README: the diagram, what each agent does, the table of requests per path, and what each review status means. Verify that the numbers equal the constants in the code.
 
 ## 4. Admin endpoint, page and command
 
-- [ ] 4.1 Add `POST /admin/api/agents/answer` through a router in `app/agents/routes.py`, built with the app's access checks like the lab's. Import the graph in a thread on first use (D9). Verify in `tests/test_agents_api.py`:
+- [x] 4.1 Add `POST /admin/api/agents/answer` through a router in `app/agents/routes.py`, built with the app's access checks like the lab's. Import the graph in a thread on first use (D9). Verify in `tests/test_agents.py`:
   - 401 without a token, 403 in production without `SEED_TOKEN`, 400 for an empty, long or malformed body or an unavailable model without repeating the question, 409 while busy, and 200 with every documented field;
   - after importing `app.main` and answering through `/answer`, neither `langgraph` nor `mcp` is loaded (in a separate process);
   - `/healthz` answers while a slow import is simulated.
-- [ ] 4.2 Add `python -m app.agents "question" [--model KEY] [--yes]`, which shows the most requests per model and asks before starting. Verify in `tests/test_agents_cli.py` the output, that declining makes no request, and the exit code when no answer was generated.
-- [ ] 4.3 Add `GET /admin/api/agents` and the page `static/admin-agents.html` at `/admin/agents`, and link it from the three other admin pages (D12). Verify in `tests/test_agents_page.py`:
+- [x] 4.2 Add `python -m app.agents "question" [--model KEY] [--yes]`, which shows the most requests per model and asks before starting. Verify in `tests/test_agents.py` the output, that declining makes no request, and the exit code when no answer was generated.
+- [x] 4.3 Add `GET /admin/api/agents` and the page `static/admin-agents.html` at `/admin/agents`, and link it from the three other admin pages (D12). Verify in `tests/test_agents.py`:
   - the page redirects to the sign-in page without a session, and isn't cached;
   - the data for the page names the available models and the most requests, which equal the constants in the code, and is refused with 401 without a token;
   - opening both makes no model request and loads neither `langgraph` nor `mcp`;
   - every admin page links to the Agents page, and the page never inserts text as HTML.
 
   Also open it locally with fake answers: approved at once, a retry with reasons, no answer, 409 while busy, and a narrow screen.
-- [ ] 4.4 Document the page, the endpoint and the command in the README and `DEPLOYMENT.md`, with the cost of one question. Verify that the documented examples match the tests.
+- [x] 4.4 Document the page, the endpoint and the command in the README and `DEPLOYMENT.md`, with the cost of one question. Verify that the documented examples match the tests.
 
 ## 5. AI Experiment Lab
 

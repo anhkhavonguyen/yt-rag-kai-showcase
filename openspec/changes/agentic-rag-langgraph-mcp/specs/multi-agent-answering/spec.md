@@ -159,7 +159,7 @@ When a step fails, the flow SHALL continue with what it already has. The respons
 - **THEN** the response has answer mode `error` and no model request is made
 
 ### Requirement: The response shows how the answer was made
-Besides the fields of `/answer`, the response SHALL report the review status (`approved`, `rejected` or `unreviewed`; none when nothing was drafted) and its reasons, whether there was a retry, the steps in order, and the requests made per model. Each step SHALL name its agent and its duration. A Researcher step SHALL also list its tool calls by name and number of results, and a Reviewer step its verdict and reasons.
+Besides the fields of `/answer`, the response SHALL report the review status (`approved`, `rejected` or `unreviewed`; none when nothing was drafted) and its reasons, whether there was a retry, the steps in order, and the requests made per model. Each step SHALL name its agent and its duration. A Researcher step SHALL also list its tool calls by name, what they asked for and the number of results, and a Reviewer step its verdict and reasons.
 
 #### Scenario: Answer with one retry
 - **WHEN** an answer needed a rewrite

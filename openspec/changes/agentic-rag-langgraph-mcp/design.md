@@ -140,6 +140,8 @@ Other failures are raised as `ToolError("The knowledge base is unavailable")` an
 
 **The first search needs no model.** Retrieval can therefore never be worse than today's, and a comparison shows what the agents add.
 
+**Its model is offered two of the three tools,** `search_knowledge_base` and `get_document_chunks`. It never sees a result, so `get_document_metadata`, which returns no passages, would only waste a call. That tool serves other MCP clients.
+
 **The Researcher's model is asked once per run, and never sees the results of its own calls.** This is less "agentic" than a loop, but its cost is fixed. It also avoids sending Gemini its own tool calls back, which Gemini 3 models are documented to accept only with extra signatures that the compatible API has to carry.
 
 *Alternative: an open tool loop.* The number of requests would depend on the model, which the daily budgets can't plan for.
@@ -232,11 +234,11 @@ answer_question_agents   workflow   review_status, retried, answer_mode, live an
     search_knowledge_base  tool     arguments, result count
       embed_texts            embedding
       vector_search          retrieval
-    agent_request          llm      Flash-Lite
+    chat_completion        llm      Flash-Lite
   answerer               agent
     chat_completion        llm      chosen model
   reviewer               agent
-    agent_request          llm      Flash-Lite
+    chat_completion        llm      Flash-Lite
 ```
 
 The root span also records the number of model retries and tool failures, and a time limit that was reached is recorded as the failure `timeout`. Each LLM span names its provider and model.
@@ -261,7 +263,7 @@ Each phase leaves the app working and can be its own pull request. The groups in
 `static/admin-agents.html`, served at `/admin/agents` by the router in `app/agents/routes.py`, with the same sign-in redirect and `no-store` as the other admin pages. It uses `admin-common.js` and `theme.css`, so it needs no library and no build step.
 
 - **`GET /admin/api/agents`** (admin read access) gives the page what it shows before a question: the available models, the agents' model, the most requests per model, the longest question, and whether another question is running. It reads settings and constants only, so neither LangGraph nor MCP is imported.
-- **`POST /admin/api/agents/answer`** returns everything else. The page draws the steps from the response and works nothing out itself.
+- **`POST /admin/api/agents/answer`** returns everything else, including what each tool call asked for. The page draws the steps from the response and works nothing out itself.
 - **No confirmation dialog.** One question makes at most 6 requests, and the page shows that next to the button. Evaluation runs keep theirs, because they use a day's budget.
 - **Text is inserted as text** through `el()`, never as HTML, because answers, reasons and passages come from a model or a document.
 - **Nothing is stored.** Closing the page loses the answer; its trace stays in Datadog.

@@ -276,6 +276,17 @@ CREATE POLICY "Allow anonymous read access" ON rag_chunks FOR SELECT USING (true
 
 Anyone who has the anon key can then read the passages, but not change them. Visitors never receive this key.
 
+## 10. Optional: Agents
+
+The [Agents page](README.md#-agents) needs no new key, service or setting. After a deploy:
+
+1. Do the check of [section 9](#9-optional-check-the-mcp-tools-access), because the agents read through these tools.
+2. In Render, open **yt-rag → Metrics** and note the memory use.
+3. Open `/admin/agents` and ask *What can Kai do?* The first question after a start takes longer, because the server loads the agents' libraries only then.
+4. Look at the memory again. The free plan has 512 MB. If it gets close to that, ask the agents from your computer instead, with `python -m app.agents`.
+
+One question sends at most 2 requests to the model that writes and 4 to `gemini-3.5-flash-lite`. When `gemini-3.5-flash` has used up its day, choose another model on the page. Visitors' fallback and the judge of AI Evaluation use Flash-Lite too, so many questions here leave less for them.
+
 ## Good to know
 
 - **Cold starts.** A free Render service sleeps after 15 minutes without traffic. The next request wakes it in about a minute; the browser shows a loading page, and the CLI or curl may time out, so retry. Render can also restart free services at any time.

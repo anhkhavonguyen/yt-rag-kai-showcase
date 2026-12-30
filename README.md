@@ -16,6 +16,7 @@ A minimal, production-ready FastAPI backend demonstrating **Retrieval-Augmented 
 - **Vector embeddings** with semantic search
 - **Citation-based answers** with source tracking
 - **AI Evaluation**: model-judged answer quality (faithfulness and retrieval), with run history, comparisons and an admin dashboard, all on free tiers. See "AI Evaluation (judged by a model)" below
+- **Agents**: three agents research, write and review an answer with LangGraph, on an admin page that shows every step. See "Agents" below
 - **MCP tools**: a read-only MCP server lets AI apps on your computer search the knowledge base. See "MCP tools" below
 - **Frontend-ready** architecture for NextJS integration
 - **Docker** containerization for easy deployment
@@ -409,6 +410,7 @@ yt-rag/
 │   ├── evaluation/       # AI Evaluation: model-judged runs (python -m app.evaluation)
 │   │   └── datasets/     # The evaluation cases (kai_profile.json)
 │   ├── experiments/      # AI Experiment Lab: compare configurations (python -m app.experiments)
+│   ├── agents/           # Agents: research, write, review (python -m app.agents)
 │   ├── mcp_server/       # MCP tools: read-only access for AI apps (python -m app.mcp_server)
 │   └── main.py           # FastAPI app & routes
 ├── evals/                # Offline answer evaluation (python -m evals)
@@ -892,6 +894,52 @@ python -m app.experiments run 1 --reasons        # the judge explains its scores
 
 **Later experiments** (prompts, chunking, hybrid search, reranking) each need a new parameter and the pipeline step that honors it. The tables, batches and comparison stay. The [design](openspec/changes/ai-experiment-lab/design.md) explains each decision.
 
+## 👥 Agents
+
+Three agents answer one question together, on the admin page `/admin/agents`. Visitors keep the normal chat, where one model answers once and nothing checks it.
+
+```
+question -> Researcher -> Answerer -> Reviewer -> answer
+                ^            ^           |
+                |            +--rewrite--+
+                +------more evidence-----+      (at most one retry)
+```
+
+| Agent | What it does | Model |
+|---|---|---|
+| **Researcher** | Searches with the exact question and keeps the same passages as the chat. Then it may make up to 3 more lookups, always through the [MCP tools](#-mcp-tools) | Gemini 3.5 Flash-Lite |
+| **Answerer** | Writes the draft from the passages, at most 8, with the same rules as the chat | The one you choose |
+| **Reviewer** | Checks the draft against the passages. It approves it, or sends it back once with its reasons | Gemini 3.5 Flash-Lite |
+
+LangGraph connects them (`app/agents/graph.py`). Every limit is enforced by code, not left to a model.
+
+**What one question costs:**
+
+| | Answering model | Flash-Lite | Tool calls |
+|---|---|---|---|
+| Approved at once | 1 request | 2 requests | 1 to 4 |
+| At most | 2 requests | 4 requests | 7 |
+
+A request to the answering model that fails for the moment may be sent once more. Each search also makes one embedding request. These requests aren't counted in the budgets of AI Evaluation, but they use the same daily quotas.
+
+**The review status:**
+- **Approved:** the Reviewer found every claim supported.
+- **Not approved:** the second draft was rejected too, couldn't be written, or the first one was rejected after 45 seconds. You still get the last draft, with the reasons.
+- **Not reviewed:** the Reviewer's model gave no verdict.
+
+A model that fails doesn't lose the answer. Without the Researcher's model, the first search is used. Without the Answerer's, you get the passages.
+
+**From the command line,** which shows the cost and asks first:
+
+```bash
+python -m app.agents "What can Kai do?"
+python -m app.agents "What can Kai do?" --model gemma-4-31b --yes
+```
+
+**Setting:** `AGENT_MODEL` names the model of the Researcher and the Reviewer, a key of the [model list](#chat-models) that supports tools and JSON. The default is `gemini-3.5-flash-lite`.
+
+Nothing is stored. With [Datadog](#observability-optional) on, each question is one trace, with a span for every agent and tool call. LangSmith, which comes with LangGraph, is always switched off.
+
 ## 🔌 MCP tools
 
 The Model Context Protocol (MCP) is a standard way for AI apps to call tools. The MeetKai MCP server in `app/mcp_server/` offers three tools that look things up in the knowledge base:
@@ -904,7 +952,7 @@ The Model Context Protocol (MCP) is a standard way for AI apps to call tools. Th
 
 - **Read-only.** The tools use `SUPABASE_ANON_KEY`, which the database only lets read the passages. [Check this once](DEPLOYMENT.md#9-optional-check-the-mcp-tools-access) before you use them.
 - **Limited.** Unknown or out-of-range input is refused before any work. A result has at most 50,000 characters of passages, and a call ends after 15 seconds.
-- **Not on the internet.** The deployed site has no address for the server. The planned multi-agent pipeline will use it inside the app.
+- **Not on the internet.** The deployed site has no address for the server. The [agents](#-agents) use it inside the app.
 
 **Use it from a desktop MCP client**, such as Claude Desktop. Add this to the client's configuration, with your own paths:
 

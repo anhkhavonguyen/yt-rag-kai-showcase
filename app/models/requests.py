@@ -75,6 +75,14 @@ class ExperimentConfiguration(BaseModel):
     params: Dict[Identifier, Union[StrictInt, ChoiceValue]] = Field(default_factory=dict, max_length=20)
 
 
+class AgentQuestionRequest(BaseModel):
+    """Body of POST /admin/api/agents/answer. `model` is a key of the model list."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    question: str = Field(..., min_length=1, max_length=500)
+    model: str = Field("default", max_length=64)
+
+
 class ExperimentRequest(BaseModel):
     """Body of POST /admin/api/experiments. app/experiments/definition.py checks the rules."""
     model_config = ConfigDict(extra="forbid")

@@ -222,3 +222,5 @@ def test_the_agents_model_is_listed_and_supports_tools():
     for key, problem in (("no-such-model", "isn't in the model list"), ("default", "doesn't support tools")):
         with pytest.raises(CatalogError, match=f"AGENT_MODEL: {key} {problem}"):
             catalog.agent_model(settings(agent_model=key))
+    with pytest.raises(CatalogError, match="doesn't support JSON"):
+        catalog.agent_model(settings(agent_model="mine", llm_models={"mine": {**ENTRY, "tools": True}}))

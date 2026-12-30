@@ -55,7 +55,7 @@ class AnswerOutcome:
 
 
 @dataclass(frozen=True)
-class _Written:
+class Written:
     """How the chat models answered: the text, or None when none of them did.
 
     `model` is the key of the model that answered, else of the last one asked;
@@ -332,7 +332,7 @@ class RAGService:
         top_doc_ids: List[str],
         answer_mode: str,
         context_blocks: List[Dict[str, Any]] = (),
-        written: Optional[_Written] = None,
+        written: Optional[Written] = None,
     ) -> Dict[str, Any]:
         """The response of `answer_query`; `start_time` is when the question arrived."""
         return {
@@ -354,7 +354,7 @@ class RAGService:
 
     async def _write_answer(
         self, query: str, context_blocks: List[Dict[str, Any]], model: str, start_time: float
-    ) -> _Written:
+    ) -> Written:
         """Ask the chat model and, only for a visitor's question, the fallback models after it.
 
         All get the same passages. The first answer is used, and no further model
@@ -370,9 +370,9 @@ class RAGService:
             with count_attempts() as attempts:
                 try:
                     text = await self.chat_service.generate_answer(query, context_blocks, **choice)
-                    return _Written(text, key, max(attempts.sent, 1), fallback=written is not None)
+                    return Written(text, key, max(attempts.sent, 1), fallback=written is not None)
                 except ChatUnavailableError as failed:
-                    written = _Written(None, key, max(attempts.sent, 1), failure=failed.kind)
+                    written = Written(None, key, max(attempts.sent, 1), failure=failed.kind)
             logger.warning("Chat model %s failed: %s", registry.find(key).model, written.failure)
         return written
 
@@ -478,9 +478,12 @@ class RAGService:
         
         return unique_citations
 
-    # For the multi-agent pipeline, which keeps passages and reads citations the same way.
+    # For the multi-agent pipeline (app/agents/), which does these steps the same way.
     prepare_context = _prepare_context
     extract_citations = _extract_citations
+    extractive_answer = _extractive_answer
+    passages_of = _passages
+    check_answer = _check_answer
 
 
 # Global RAG service instance

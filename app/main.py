@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, RedirectResponse, Response, JSONResponse
 from pydantic import ValidationError
 
+from .agents.routes import create_router as create_agents_router
 from .core import admin_session, observability
 from .core.config import get_settings
 from .core.database import db
@@ -399,6 +400,16 @@ async def get_evaluation(run_id: str):
     if run is None:
         return JSONResponse(status_code=404, content={"detail": "Evaluation run not found"})
     return {**run, "status": effective_status(run, utc_now())}
+
+
+# --- Agents (admin only; app/agents/, README "Agents") ---------------------------------
+
+app.include_router(create_agents_router(
+    settings=settings,
+    signed_in=admin_signed_in,
+    require_read=require_admin_read,
+    require_write=require_seed_access,
+))
 
 
 # --- AI Experiment Lab (admin only; app/experiments/, README "AI Experiment Lab") ------
