@@ -214,3 +214,11 @@ def test_the_settings_of_a_model_on_one_line():
 
     assert line == ("OpenRouter google/gemma-4-31b-it:free, host google-ai-studio, temperature 0.1, "
                     "at most 1000 output tokens, time limit 60 s, 1 retry, reasoning off")
+
+
+def test_the_agents_model_is_listed_and_supports_tools():
+    assert catalog.agent_model(settings()).key == "gemini-3.5-flash-lite"
+
+    for key, problem in (("no-such-model", "isn't in the model list"), ("default", "doesn't support tools")):
+        with pytest.raises(CatalogError, match=f"AGENT_MODEL: {key} {problem}"):
+            catalog.agent_model(settings(agent_model=key))

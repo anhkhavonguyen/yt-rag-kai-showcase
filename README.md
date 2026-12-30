@@ -16,6 +16,7 @@ A minimal, production-ready FastAPI backend demonstrating **Retrieval-Augmented 
 - **Vector embeddings** with semantic search
 - **Citation-based answers** with source tracking
 - **AI Evaluation**: model-judged answer quality (faithfulness and retrieval), with run history, comparisons and an admin dashboard, all on free tiers. See "AI Evaluation (judged by a model)" below
+- **MCP tools**: a read-only MCP server lets AI apps on your computer search the knowledge base. See "MCP tools" below
 - **Frontend-ready** architecture for NextJS integration
 - **Docker** containerization for easy deployment
 
@@ -408,6 +409,7 @@ yt-rag/
 │   ├── evaluation/       # AI Evaluation: model-judged runs (python -m app.evaluation)
 │   │   └── datasets/     # The evaluation cases (kai_profile.json)
 │   ├── experiments/      # AI Experiment Lab: compare configurations (python -m app.experiments)
+│   ├── mcp_server/       # MCP tools: read-only access for AI apps (python -m app.mcp_server)
 │   └── main.py           # FastAPI app & routes
 ├── evals/                # Offline answer evaluation (python -m evals)
 │   └── questions/        # The answers and guardrails question sets
@@ -889,6 +891,36 @@ python -m app.experiments run 1 --reasons        # the judge explains its scores
 - C gives the model 8 of the 10 documents. A larger knowledge base may behave differently.
 
 **Later experiments** (prompts, chunking, hybrid search, reranking) each need a new parameter and the pipeline step that honors it. The tables, batches and comparison stay. The [design](openspec/changes/ai-experiment-lab/design.md) explains each decision.
+
+## 🔌 MCP tools
+
+The Model Context Protocol (MCP) is a standard way for AI apps to call tools. The MeetKai MCP server in `app/mcp_server/` offers three tools that look things up in the knowledge base:
+
+| Tool | What it does | Input |
+|---|---|---|
+| `search_knowledge_base` | Finds the passages closest to a query, each with the chunk ID to cite | `query`, `top_k` (1 to 20, default 6) |
+| `get_document_metadata` | Lists the documents, or describes one, without their text | `document_id` (optional) |
+| `get_document_chunks` | Reads a document's passages in order | `document_id`, `first_passage` (default 1), `count` (1 to 5, default 5) |
+
+- **Read-only.** The tools use `SUPABASE_ANON_KEY`, which the database only lets read the passages. [Check this once](DEPLOYMENT.md#9-optional-check-the-mcp-tools-access) before you use them.
+- **Limited.** Unknown or out-of-range input is refused before any work. A result has at most 50,000 characters of passages, and a call ends after 15 seconds.
+- **Not on the internet.** The deployed site has no address for the server. The planned multi-agent pipeline will use it inside the app.
+
+**Use it from a desktop MCP client**, such as Claude Desktop. Add this to the client's configuration, with your own paths:
+
+```json
+{
+  "mcpServers": {
+    "meetkai": {
+      "command": "C:\\path\\to\\yt-rag\\venv_yt_rag\\Scripts\\python.exe",
+      "args": ["-m", "app.mcp_server"],
+      "env": {"PYTHONPATH": "C:\\path\\to\\yt-rag"}
+    }
+  }
+}
+```
+
+The client starts the server itself, and the server reads its settings from the project's `.env`. Each search makes one embedding request; the other two tools make none. The client sends what the tools return to its own AI model.
 
 ## 🤖 Agent Orchestrator
 

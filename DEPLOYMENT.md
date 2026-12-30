@@ -255,6 +255,27 @@ This part needs no OpenRouter key and no setup. When `gemini-3.5-flash` can't an
 - **Turn it off:** set `CHAT_FALLBACK_MODELS=off`. Visitors then get the passages at once, as before. The setting isn't in `render.yaml`, so a Blueprint sync never overwrites your choice.
 - **Privacy:** the built-in fallback sends questions to no new company, because Google already receives each question for the search. **An OpenRouter model in this list sends visitors' questions to OpenRouter and to that model's host,** which may keep or train on them.
 
+## 9. Optional: check the MCP tools' access
+
+The [MCP tools](README.md#-mcp-tools) read the knowledge base with the anon key, which `sql/init_supabase.sql` allows to read passages and nothing more. To check that your project still does, run this in Supabase's **SQL Editor**. It changes nothing:
+
+```sql
+SET LOCAL ROLE anon;
+SELECT (SELECT count(*) FROM rag_chunks) AS readable_passages,
+       (SELECT count(*) FROM match_chunks((SELECT embedding FROM rag_chunks LIMIT 1), 1)) AS search_results;
+```
+
+With the default documents, it should show `10` and `1`. If it shows `0` or says *permission denied*, run this once:
+
+```sql
+GRANT SELECT ON rag_chunks TO anon;
+GRANT EXECUTE ON FUNCTION match_chunks(vector, integer, double precision) TO anon;
+DROP POLICY IF EXISTS "Allow anonymous read access" ON rag_chunks;
+CREATE POLICY "Allow anonymous read access" ON rag_chunks FOR SELECT USING (true);
+```
+
+Anyone who has the anon key can then read the passages, but not change them. Visitors never receive this key.
+
 ## Good to know
 
 - **Cold starts.** A free Render service sleeps after 15 minutes without traffic. The next request wakes it in about a minute; the browser shows a loading page, and the CLI or curl may time out, so retry. Render can also restart free services at any time.

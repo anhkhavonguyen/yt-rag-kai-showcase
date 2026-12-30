@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     # Keys of the models that answer a visitor when the configured chat model
     # can't, in this order, comma-separated. "off" or empty: none.
     chat_fallback_models: str = Field(default="gemini-3.5-flash-lite")
+    # The key of the model that plans searches and reviews drafts for the agents
+    # (app/agents/, not built yet). It must support tools; see catalog.agent_model.
+    agent_model: str = Field(default="gemini-3.5-flash-lite")
     
     # Admin token for POST /seed (sent as "Authorization: Bearer <token>").
     # Unset or empty leaves /seed open, which is meant for local development only.

@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -174,3 +175,23 @@ def test_answer_with_failing_embedding_has_no_retrieval_or_llm_span(settings, mo
     assert [span["kind"] for span in recorder.children(root)] == ["embedding"]
     assert recorder.of_kind("embedding")[0]["error"]["type"] == "QuotaError"
     assert root["metadata"]["answer_mode"] == "error"
+
+
+def test_other_requests_are_served_while_a_question_is_embedded(settings):
+    service, api = service_returning(1536)
+    released = threading.Event()
+    create = service.openai_client.embeddings.create
+
+    def slow_create(**request):
+        assert released.wait(5), "the event loop was blocked"
+        return create(**request)
+
+    service.openai_client = SimpleNamespace(embeddings=SimpleNamespace(create=slow_create))
+
+    async def other_request():
+        released.set()
+
+    async def both():
+        return await asyncio.gather(service.embed_query("Who is Kai?"), other_request())
+
+    assert len(asyncio.run(both())[0]) == 1536

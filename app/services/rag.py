@@ -10,6 +10,7 @@ import logging
 import time
 import re
 from dataclasses import dataclass
+from functools import partial
 from typing import List, Dict, Any, Optional, Tuple
 from ..core import observability
 from ..core.database import db
@@ -283,30 +284,7 @@ class RAGService:
         start_time = time.time()
         top_score: Optional[float] = None
 
-        def result(
-            text: str,
-            citations: List[str],
-            top_doc_ids: List[str],
-            answer_mode: str,
-            context_blocks: List[Dict[str, Any]] = (),
-            written: Optional[_Written] = None,
-        ) -> Dict[str, Any]:
-            return {
-                'text': text,
-                'citations': citations,
-                'sources': self._sources(citations, context_blocks),
-                'debug': {
-                    'top_doc_ids': top_doc_ids,
-                    'latency_ms': int((time.time() - start_time) * 1000),
-                    'answer_mode': answer_mode,
-                    **({} if written is None else {
-                        'model': written.model,
-                        'attempts': written.attempts,
-                        'failure': None if written.text else written.failure,
-                        'fallback': written.fallback,
-                    }),
-                },
-            }
+        result = partial(self.build_response, start_time)
 
         try:
             # Step 1: Generate query embedding
@@ -345,6 +323,34 @@ class RAGService:
         citations = self._extract_citations(written.text, context_blocks)
         response = result(written.text, citations, context_ids, 'generated', context_blocks, written)
         return response, top_score, context_blocks
+
+    def build_response(
+        self,
+        start_time: float,
+        text: str,
+        citations: List[str],
+        top_doc_ids: List[str],
+        answer_mode: str,
+        context_blocks: List[Dict[str, Any]] = (),
+        written: Optional[_Written] = None,
+    ) -> Dict[str, Any]:
+        """The response of `answer_query`; `start_time` is when the question arrived."""
+        return {
+            'text': text,
+            'citations': citations,
+            'sources': self._sources(citations, context_blocks),
+            'debug': {
+                'top_doc_ids': top_doc_ids,
+                'latency_ms': int((time.time() - start_time) * 1000),
+                'answer_mode': answer_mode,
+                **({} if written is None else {
+                    'model': written.model,
+                    'attempts': written.attempts,
+                    'failure': None if written.text else written.failure,
+                    'fallback': written.fallback,
+                }),
+            },
+        }
 
     async def _write_answer(
         self, query: str, context_blocks: List[Dict[str, Any]], model: str, start_time: float
@@ -471,6 +477,10 @@ class RAGService:
                 unique_citations.append(cite)
         
         return unique_citations
+
+    # For the multi-agent pipeline, which keeps passages and reads citations the same way.
+    prepare_context = _prepare_context
+    extract_citations = _extract_citations
 
 
 # Global RAG service instance

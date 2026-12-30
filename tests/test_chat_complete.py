@@ -200,3 +200,13 @@ def test_a_failure_has_a_kind_and_the_message_from_before(endpoint, monkeypatch,
 
 def test_a_failure_made_from_a_message_alone_has_the_general_kind():
     assert ChatUnavailableError("Chat model request failed (RateLimitError)").kind == "error"
+
+
+def test_review_feedback_only_adds_to_the_question():
+    [system, user] = build_messages("Who is Kai?", CONTEXT)
+    [same_system, with_feedback] = build_messages("Who is Kai?", CONTEXT, ["The second claim has no source."])
+
+    assert same_system == system
+    assert with_feedback["content"].startswith(user["content"])
+    assert "Review feedback" in with_feedback["content"]
+    assert with_feedback["content"].endswith("- The second claim has no source.")
