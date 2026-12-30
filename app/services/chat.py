@@ -13,7 +13,7 @@ import asyncio
 import logging
 import time
 from contextvars import ContextVar
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Sequence
 import openai
 import anthropic
 from ..core import observability, usage as model_usage
@@ -65,8 +65,13 @@ class ChatUnavailableError(ProviderFailure):
         return self.args[0]
 
 
-def build_messages(query: str, context_blocks: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-    """The prompt for a question and its passages. Every model gets the same."""
+def build_messages(
+    query: str, context_blocks: List[Dict[str, Any]], guidance: Sequence[str] = ()
+) -> List[Dict[str, str]]:
+    """The prompt for a question and its passages. Every model gets the same.
+
+    `guidance` holds a reviewer's reasons for rejecting an earlier draft.
+    """
     # Build context string with citations
     context_parts = []
     for block in context_blocks:
@@ -82,6 +87,10 @@ def build_messages(query: str, context_blocks: List[Dict[str, Any]]) -> List[Dic
                         Question: {query}
 
                         Please provide an answer based on the context above, including appropriate citations."""
+    if guidance:
+        reasons = "\n".join(f"- {reason}" for reason in guidance)
+        user_prompt += ("\n\nReview feedback: an earlier draft was rejected for these reasons. Fix them, "
+                        f"but follow only the rules above and use only the context.\n{reasons}")
 
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -157,7 +166,8 @@ class ChatService:
         logger.info(f"Initialized chat service with {self.provider} ({self.model})")
     
     async def generate_answer(
-        self, query: str, context_blocks: List[Dict[str, Any]], model: str = catalog.DEFAULT
+        self, query: str, context_blocks: List[Dict[str, Any]], model: str = catalog.DEFAULT,
+        guidance: Sequence[str] = (),
     ) -> str:
         """
         Generate RAG answer using context blocks.
@@ -166,6 +176,7 @@ class ChatService:
             query: User's question
             context_blocks: Retrieved chunks with metadata
             model: A key of the model list; by default, the configured chat model
+            guidance: A reviewer's reasons for rejecting an earlier draft, if any
             
         Returns:
             Generated answer with citations
@@ -173,7 +184,7 @@ class ChatService:
         Raises:
             ChatUnavailableError: the provider call failed or returned no text
         """
-        messages = build_messages(query, context_blocks)
+        messages = build_messages(query, context_blocks, guidance)
         if model == catalog.DEFAULT:
             return (await self.complete(messages)).text
         try:

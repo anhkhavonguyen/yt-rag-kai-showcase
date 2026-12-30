@@ -321,6 +321,16 @@ def task(name: str):
     return _span("task", name)
 
 
+def agent(name: str):
+    """One agent's turn: its model requests and tool calls are the spans under it."""
+    return _span("agent", name)
+
+
+def tool(name: str):
+    """One call of a tool by an agent."""
+    return _span("tool", name)
+
+
 def retrieval(name: str):
     """A search that returns documents."""
     return _span("retrieval", name)

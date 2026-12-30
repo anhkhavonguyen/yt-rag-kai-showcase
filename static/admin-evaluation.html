@@ -29,7 +29,7 @@
         }
 
         /* Narrow: the nav links show their icons only; the words stay their accessible names */
-        @media (max-width: 899px) {
+        @media (max-width: 1039px) {
             .top-bar-inner {
                 gap: var(--space-2);
             }
@@ -45,13 +45,13 @@
             }
         }
 
-        @media (max-width: 419px) {
+        @media (max-width: 539px) {
             .top-bar .badge {
                 display: none;
             }
 
             .top-bar-nav a:not([class*="button"]) {
-                padding: 8px;
+                padding: 8px 4px;
             }
         }
 
@@ -497,6 +497,10 @@
                 <a href="/admin/experiments">
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7.5 15h9"/></svg>
                     <span class="nav-label">AI Experiment Lab</span>
+                </a>
+                <a href="/admin/agents">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>
+                    <span class="nav-label">Agents</span>
                 </a>
                 <a href="/chat">
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>

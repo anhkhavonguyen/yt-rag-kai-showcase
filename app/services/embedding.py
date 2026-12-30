@@ -6,6 +6,7 @@ Embedding service for generating text embeddings using OpenAI.
 Focused solely on vector embeddings for RAG retrieval.
 """
 
+import asyncio
 import logging
 import math
 from typing import List, Sequence
@@ -84,7 +85,8 @@ class EmbeddingService:
                         input=[{"text": text} for text in batch],
                         metadata={"texts": len(batch), "dimensions": dimensions},
                     )
-                    response = self.openai_client.embeddings.create(**request)
+                    # In a thread, so other requests are served and a time limit can end the wait.
+                    response = await asyncio.to_thread(self.openai_client.embeddings.create, **request)
                     usage.record(usage.EMBEDDING, self.embed_model, response)
 
                     items = list(response.data)

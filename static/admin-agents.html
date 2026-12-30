@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light">
+    <title>Agents</title>
+    <link rel="stylesheet" href="/static/theme.css">
+    <style>
+        body {
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .top-bar-nav a:not([class*="button"]) {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .top-bar-nav a[aria-current="page"] {
+            color: var(--accent);
+        }
+
+        .top-bar-nav .button-secondary {
+            min-height: 36px;
+            padding: 6px 12px;
+        }
+
+        /* Narrow: the nav links show their icons only; the words stay their accessible names */
+        @media (max-width: 1039px) {
+            .top-bar-inner {
+                gap: var(--space-2);
+            }
+
+            .nav-label {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                overflow: hidden;
+                clip: rect(0 0 0 0);
+                clip-path: inset(50%);
+                white-space: nowrap;
+            }
+        }
+
+        @media (max-width: 539px) {
+            .top-bar .badge {
+                display: none;
+            }
+
+            .top-bar-nav a:not([class*="button"]) {
+                padding: 8px 4px;
+            }
+        }
+
+        .admin-main {
+            flex: 1;
+            padding: var(--space-6) 0 var(--space-7);
+        }
+
+        .admin-container {
+            max-width: 860px;
+        }
+
+        .page-header {
+            display: flex;
+            flex-direction: column;
+            gap: var(--space-1);
+            margin-bottom: var(--space-5);
+        }
+
+        .page-header h1 {
+            font-size: var(--text-h2);
+        }
+
+        .page-header p,
+        .help {
+            color: var(--text-muted);
+        }
+
+        .help {
+            font-size: var(--text-sm);
+        }
+
+        .notice {
+            margin-bottom: var(--space-4);
+            padding: var(--space-3) var(--space-4);
+            border-left: 4px solid var(--accent);
+            background: var(--surface);
+            border-radius: var(--radius-sm);
+            box-shadow: var(--shadow-sm);
+            font-size: var(--text-sm);
+        }
+
+        .notice.error {
+            border-left-color: var(--danger);
+        }
+
+        .panel {
+            display: flex;
+            flex-direction: column;
+            gap: var(--space-4);
+            padding: var(--space-5);
+            margin-bottom: var(--space-5);
+        }
+
+        .panel h2 {
+            font-size: 1.25rem;
+        }
+
+        .ask-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: flex-end;
+            justify-content: space-between;
+            gap: var(--space-3);
+        }
+
+        .ask-row > div {
+            flex: 1 1 260px;
+            min-width: 0;
+        }
+
+        .steps {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+        }
+
+        .steps > li {
+            display: grid;
+            grid-template-columns: 28px 1fr auto;
+            gap: var(--space-1) var(--space-3);
+            padding: var(--space-3) 0;
+            border-top: 1px solid var(--border);
+        }
+
+        .steps > li:first-child {
+            border-top: none;
+            padding-top: 0;
+        }
+
+        .step-number {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            background: var(--surface-raised);
+            font-size: var(--text-sm);
+            font-weight: 600;
+        }
+
+        .step-name {
+            font-weight: 600;
+        }
+
+        .step-time {
+            color: var(--text-muted);
+            font-size: var(--text-sm);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .step-detail {
+            grid-column: 2 / -1;
+            font-size: var(--text-sm);
+            overflow-wrap: anywhere;
+        }
+
+        .step-detail ul,
+        .sources {
+            margin: 0;
+            padding-left: var(--space-5);
+        }
+
+        .status {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-size: var(--text-sm);
+            font-weight: 600;
+        }
+
+        .status-pass { color: var(--success); }
+        .status-fail { color: var(--danger); }
+        .status-muted { color: var(--text-muted); }
+
+        .answer-text,
+        .sources p {
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+
+        .sources {
+            font-size: var(--text-sm);
+        }
+
+        .sources summary {
+            cursor: pointer;
+        }
+
+        code {
+            font-family: var(--font-mono);
+            font-size: 0.92em;
+        }
+    </style>
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="top-bar">
+        <div class="top-bar-inner">
+            <span class="wordmark">Meet Kai</span>
+            <span class="badge">Admin</span>
+            <nav class="top-bar-nav" aria-label="Admin">
+                <a href="/admin">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5v14z"/><path d="M8 7h8M8 11h6"/></svg>
+                    <span class="nav-label">Knowledge base</span>
+                </a>
+                <a href="/admin/evaluation">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg>
+                    <span class="nav-label">AI Evaluation</span>
+                </a>
+                <a href="/admin/experiments">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7.5 15h9"/></svg>
+                    <span class="nav-label">AI Experiment Lab</span>
+                </a>
+                <a href="/admin/agents" aria-current="page">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>
+                    <span class="nav-label">Agents</span>
+                </a>
+                <a href="/chat">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
+                    <span class="nav-label">Back to chat</span>
+                </a>
+                <button type="button" class="button-secondary" id="signOutBtn">Sign out</button>
+            </nav>
+        </div>
+    </header>
+
+    <main class="admin-main" id="main">
+        <div class="container admin-container">
+            <div class="page-header">
+                <h1>Agents</h1>
+                <p>Three agents answer one question: the Researcher looks things up, the Answerer writes, and the Reviewer checks. Visitors keep the normal chat.</p>
+            </div>
+
+            <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+            <form class="card panel" id="askForm" novalidate>
+                <div>
+                    <label class="field-label" for="question">Your question</label>
+                    <textarea id="question" class="field" rows="2" placeholder="What can Kai do?"></textarea>
+                </div>
+                <div class="ask-row">
+                    <div>
+                        <label class="field-label" for="model">Who writes the answer</label>
+                        <select id="model" class="field" disabled></select>
+                    </div>
+                    <button type="submit" class="button-primary" id="askButton" disabled>Ask the agents</button>
+                </div>
+                <p class="help" id="cost">Loading…</p>
+            </form>
+
+            <div id="result" hidden>
+                <section class="card panel" aria-labelledby="answerHeading">
+                    <h2 id="answerHeading" tabindex="-1">Answer</h2>
+                    <div id="outcome"></div>
+                    <p class="answer-text" id="answerText"></p>
+                    <div id="sources"></div>
+                </section>
+                <section class="card panel" aria-labelledby="stepsHeading">
+                    <h2 id="stepsHeading">What each agent did</h2>
+                    <ol class="steps" id="steps"></ol>
+                    <p class="help" id="requests"></p>
+                </section>
+            </div>
+        </div>
+    </main>
+
+    <script src="/static/admin-common.js"></script>
+    <script>
+        'use strict';
+        const API = '/admin/api/agents';
+        const NAMES = { researcher: 'Researcher', answerer: 'Answerer', reviewer: 'Reviewer' };
+        // Why a model gave no usable reply, by the kind of failure.
+        const FAILURES = {
+            not_configured: "isn't set up",
+            busy: 'is busy right now',
+            quota: "has used up today's free requests",
+            timeout: 'took too long',
+            unavailable: "can't be reached",
+            error: 'gave no usable reply',
+        };
+        const failed = (who, kind) => who + ' ' + (FAILURES[kind] || FAILURES.error) + '.';
+        const plural = (count, word) => count + ' ' + word + (count === 1 ? '' : 's');
+        const seconds = (ms) => (ms / 1000).toFixed(1) + ' s';
+
+        let overview = null;  // the answer of GET API
+
+        async function start() {
+            const { status, body } = await api('GET', API);
+            if (status !== 200) {
+                $('cost').textContent = '';
+                notice(body.detail || "Can't load this page's data right now. Please reload.", 'error');
+                return;
+            }
+            overview = body;
+            $('question').maxLength = body.max_question_chars;
+            for (const model of body.models) {
+                $('model').append(el('option', {
+                    value: model.key, disabled: !model.available,
+                    text: model.label + (model.available ? '' : ': ' + model.reason),
+                }));
+            }
+            $('model').disabled = false;
+            $('askButton').disabled = false;
+            showCost();
+        }
+
+        function showCost() {
+            const model = overview.models.find((item) => item.key === $('model').value);
+            const retries = model.most_retries ? ' If the first one fails for the moment, up to ' + model.most_retries + ' more are sent.' : '';
+            $('cost').textContent = 'One question sends at most ' + plural(model.most_requests, 'request') + ' to ' + model.label
+                + ' and ' + overview.agent_model.most_requests + ' to ' + overview.agent_model.label + '.' + retries
+                + ' Nothing is stored here, so the answer is gone when you leave the page.';
+        }
+
+        async function ask(event) {
+            event.preventDefault();
+            const question = $('question').value.trim();
+            if (!question) { notice('Type a question first.', 'error'); $('question').focus(); return; }
+            $('askButton').disabled = true;
+            $('result').hidden = true;
+            notice('The agents are working. This can take a minute or longer.');
+            const started = Date.now();
+            const timer = setInterval(() => {
+                $('askButton').textContent = 'Working… ' + Math.round((Date.now() - started) / 1000) + ' s';
+            }, 1000);
+            const { status, body } = await api('POST', API + '/answer', { question, model: $('model').value });
+            clearInterval(timer);
+            $('askButton').textContent = 'Ask the agents';
+            $('askButton').disabled = false;
+            if (status !== 200) {
+                notice(body.detail || "The server didn't answer. Your question is still here, so you can try again.", 'error');
+                return;
+            }
+            notice('');
+            show(body);
+        }
+
+        function show(answer) {
+            const written = answer.debug.answer_mode === 'generated';
+            clear($('outcome')).append(outcome(answer));
+            $('answerText').textContent = answer.text;
+            clear($('sources')).append(...sources(written ? answer.sources : []));
+            clear($('steps')).append(...answer.steps.map((step, index) => stepItem(step, index, answer)));
+            const used = Object.entries(answer.requests).map(([model, count]) => count + ' to ' + model);
+            $('requests').textContent = 'Model requests: ' + (used.join(', ') || 'none') + '. Total time: ' + seconds(answer.debug.latency_ms) + '.';
+            $('result').hidden = false;
+            $('answerHeading').focus();
+        }
+
+        function outcome(answer) {
+            const { answer_mode: mode, failure } = answer.debug;
+            if (mode === 'extractive') return statusMark('error', failed('No answer was written: the model', failure));
+            if (mode !== 'generated') return statusMark('error', mode === 'error' ? "The knowledge base couldn't be searched" : 'Nothing was found');
+            const retry = answer.retried ? ' after one retry' : '';
+            return {
+                approved: () => statusMark('pass', 'Approved by the Reviewer' + retry),
+                rejected: () => statusMark('fail', 'Not approved by the Reviewer' + retry),
+                unreviewed: () => statusMark('muted', "Not reviewed: the Reviewer's model didn't give a verdict"),
+            }[answer.review.status]();
+        }
+
+        function sources(list) {
+            if (!list.length) return [];
+            return [
+                el('h3', { class: 'field-label', text: 'Sources' }),
+                el('ol', { class: 'sources' }, list.map((source) => el('li', {}, el('details', {}, [
+                    el('summary', {}, [source.title + ' ', el('code', { text: source.chunk_id })]),
+                    el('p', { text: source.text }),
+                ])))),
+            ];
+        }
+
+        function stepItem(step, index, answer) {
+            return el('li', {}, [
+                el('span', { class: 'step-number', 'aria-hidden': 'true', text: String(index + 1) }),
+                el('span', { class: 'step-name', text: NAMES[step.agent] }),
+                el('span', { class: 'step-time', text: seconds(step.duration_ms) }),
+                el('div', { class: 'step-detail' }, detail(step, index, answer)),
+            ]);
+        }
+
+        function detail(step, index, answer) {
+            const problem = step.failure ? el('p', { text: failed('Its model', step.failure) }) : null;
+            if (step.agent === 'researcher') {
+                const calls = step.tool_calls.map((call) => el('li', {}, [
+                    el('code', { text: call.name }), ' “' + call.asked_for + '” → ' + (call.results === null ? 'failed' : plural(call.results, 'passage')),
+                ]));
+                return [calls.length ? el('ul', {}, calls) : 'Looked nothing up.', problem];
+            }
+            if (step.agent === 'answerer') {
+                const second = answer.steps.slice(0, index).some((earlier) => earlier.agent === 'answerer');
+                return problem ? [problem] : [second ? 'Wrote the second draft.' : 'Wrote the first draft.'];
+            }
+            const last = index === answer.steps.length - 1;
+            const verdict = {
+                approve: () => statusMark('pass', 'Approved'),
+                rewrite: () => statusMark('fail', last ? 'Rejected: needs a rewrite' : 'Sent back for a rewrite'),
+                research: () => statusMark('fail', last ? 'Rejected: evidence is missing' : 'Sent back for more evidence'),
+                unreviewed: () => statusMark('muted', 'No verdict'),
+            }[step.verdict]();
+            return [verdict, step.reasons.length ? el('ul', {}, step.reasons.map((reason) => el('li', { text: reason }))) : null, problem];
+        }
+
+        $('askForm').addEventListener('submit', ask);
+        $('model').addEventListener('change', showCost);
+        $('question').addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!$('askButton').disabled) $('askForm').requestSubmit(); }
+        });
+        wireSignOut($('signOutBtn'));
+        start();
+    </script>
+</body>
+</html>

@@ -487,3 +487,14 @@ def test_setup_failure_leaves_tracing_off_with_one_warning(monkeypatch, caplog):
     assert "dd-test-key-123" not in caplog.text
     with observability.workflow("answer_question"):
         assert observability.current_trace_id() is None
+
+
+def test_agent_and_tool_spans_nest(recorder):
+    with observability.agent("researcher"):
+        with observability.tool("search_knowledge_base"):
+            with observability.retrieval("vector_search"):
+                pass
+
+    agent, tool, search = recorder.spans
+    assert [span["kind"] for span in recorder.spans] == ["agent", "tool", "retrieval"]
+    assert tool["parent"] is agent and search["parent"] is tool

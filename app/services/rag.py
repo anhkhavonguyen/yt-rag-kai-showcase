@@ -10,6 +10,7 @@ import logging
 import time
 import re
 from dataclasses import dataclass
+from functools import partial
 from typing import List, Dict, Any, Optional, Tuple
 from ..core import observability
 from ..core.database import db
@@ -54,7 +55,7 @@ class AnswerOutcome:
 
 
 @dataclass(frozen=True)
-class _Written:
+class Written:
     """How the chat models answered: the text, or None when none of them did.
 
     `model` is the key of the model that answered, else of the last one asked;
@@ -283,30 +284,7 @@ class RAGService:
         start_time = time.time()
         top_score: Optional[float] = None
 
-        def result(
-            text: str,
-            citations: List[str],
-            top_doc_ids: List[str],
-            answer_mode: str,
-            context_blocks: List[Dict[str, Any]] = (),
-            written: Optional[_Written] = None,
-        ) -> Dict[str, Any]:
-            return {
-                'text': text,
-                'citations': citations,
-                'sources': self._sources(citations, context_blocks),
-                'debug': {
-                    'top_doc_ids': top_doc_ids,
-                    'latency_ms': int((time.time() - start_time) * 1000),
-                    'answer_mode': answer_mode,
-                    **({} if written is None else {
-                        'model': written.model,
-                        'attempts': written.attempts,
-                        'failure': None if written.text else written.failure,
-                        'fallback': written.fallback,
-                    }),
-                },
-            }
+        result = partial(self.build_response, start_time)
 
         try:
             # Step 1: Generate query embedding
@@ -346,9 +324,37 @@ class RAGService:
         response = result(written.text, citations, context_ids, 'generated', context_blocks, written)
         return response, top_score, context_blocks
 
+    def build_response(
+        self,
+        start_time: float,
+        text: str,
+        citations: List[str],
+        top_doc_ids: List[str],
+        answer_mode: str,
+        context_blocks: List[Dict[str, Any]] = (),
+        written: Optional[Written] = None,
+    ) -> Dict[str, Any]:
+        """The response of `answer_query`; `start_time` is when the question arrived."""
+        return {
+            'text': text,
+            'citations': citations,
+            'sources': self._sources(citations, context_blocks),
+            'debug': {
+                'top_doc_ids': top_doc_ids,
+                'latency_ms': int((time.time() - start_time) * 1000),
+                'answer_mode': answer_mode,
+                **({} if written is None else {
+                    'model': written.model,
+                    'attempts': written.attempts,
+                    'failure': None if written.text else written.failure,
+                    'fallback': written.fallback,
+                }),
+            },
+        }
+
     async def _write_answer(
         self, query: str, context_blocks: List[Dict[str, Any]], model: str, start_time: float
-    ) -> _Written:
+    ) -> Written:
         """Ask the chat model and, only for a visitor's question, the fallback models after it.
 
         All get the same passages. The first answer is used, and no further model
@@ -364,9 +370,9 @@ class RAGService:
             with count_attempts() as attempts:
                 try:
                     text = await self.chat_service.generate_answer(query, context_blocks, **choice)
-                    return _Written(text, key, max(attempts.sent, 1), fallback=written is not None)
+                    return Written(text, key, max(attempts.sent, 1), fallback=written is not None)
                 except ChatUnavailableError as failed:
-                    written = _Written(None, key, max(attempts.sent, 1), failure=failed.kind)
+                    written = Written(None, key, max(attempts.sent, 1), failure=failed.kind)
             logger.warning("Chat model %s failed: %s", registry.find(key).model, written.failure)
         return written
 
@@ -471,6 +477,13 @@ class RAGService:
                 unique_citations.append(cite)
         
         return unique_citations
+
+    # For the multi-agent pipeline (app/agents/), which does these steps the same way.
+    prepare_context = _prepare_context
+    extract_citations = _extract_citations
+    extractive_answer = _extractive_answer
+    passages_of = _passages
+    check_answer = _check_answer
 
 
 # Global RAG service instance

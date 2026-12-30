@@ -202,6 +202,19 @@ def models(settings) -> Dict[str, ModelSpec]:
     return listed
 
 
+def agent_model(settings) -> ModelSpec:
+    """The entry AGENT_MODEL names. Raises CatalogError for an unknown one or one without tools or JSON."""
+    key = settings.agent_model.strip()
+    spec = models(settings).get(key)
+    if spec is None:
+        raise CatalogError(f"AGENT_MODEL: {key} isn't in the model list")
+    if not spec.tools:
+        raise CatalogError(f"AGENT_MODEL: {key} doesn't support tools, which the agents need")
+    if spec.json_replies == "none":
+        raise CatalogError(f"AGENT_MODEL: {key} doesn't support JSON replies, which the agents need")
+    return spec
+
+
 def list_prices(settings) -> Dict[str, Dict[str, float]]:
     """{model ID: USD per million tokens}. A free model has the price of its paid version.
 
